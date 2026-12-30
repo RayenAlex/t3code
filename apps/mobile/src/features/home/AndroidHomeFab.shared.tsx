@@ -7,6 +7,9 @@ export function AndroidHomeFabLayout(props: {
   readonly paneWidth?: number;
   readonly disabled?: boolean;
   readonly reserveSafeAreaBottom?: boolean;
+  readonly glassScopeId?: string;
+  readonly glassScopeActive?: boolean;
+  readonly wrapGlassSource?: boolean;
 }) {
   return <>{props.children}</>;
 }

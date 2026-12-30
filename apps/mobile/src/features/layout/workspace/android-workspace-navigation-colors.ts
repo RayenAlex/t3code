@@ -46,57 +46,55 @@ function floatingGlassColors(colors: MobileThemeVariables): FloatingGlassNavigat
   const screen = colors["--color-screen"] ?? "#fcfcfc";
   const dark = isDarkThemeColor(screen);
   const primary = colors["--color-primary"] ?? "#1b4ed8";
-  const primaryText = colors["--color-primary-text"] ?? primary;
   if (dark) {
-    const lensBase = flattenThemeColor(themeColorWithAlpha(primary, 0.22), "#1D202A");
-    const selectedColor = themeColorWithContrast("#7CC0FF", lensBase, 4.5);
+    const selectedColor = themeColorWithContrast("#7CC0FF", ["#303033", "#383b44"], 4.8);
     return {
-      surfaceTop: "rgba(48, 52, 64, 0.86)",
-      surfaceMiddle: "rgba(26, 28, 36, 0.80)",
-      surfaceBottom: "rgba(34, 37, 47, 0.88)",
-      highlightColor: "rgba(255, 255, 255, 0.28)",
-      borderColor: "rgba(255, 255, 255, 0.16)",
-      lensTop: themeColorWithAlpha(primary, 0.3),
-      lensBottom: themeColorWithAlpha(primary, 0.14),
-      lensBorderColor: themeColorWithAlpha(primaryText, 0.32),
+      surfaceTop: "rgba(39, 42, 49, 0.44)",
+      surfaceMiddle: "rgba(24, 26, 32, 0.38)",
+      surfaceBottom: "rgba(30, 33, 40, 0.44)",
+      highlightColor: "rgba(255, 255, 255, 0.24)",
+      borderColor: "rgba(255, 255, 255, 0.14)",
+      lensTop: "rgba(255, 255, 255, 0.105)",
+      lensBottom: "rgba(255, 255, 255, 0.105)",
+      lensBorderColor: "rgba(255, 255, 255, 0.16)",
       selectedColor,
       selectedIconColor: selectedColor,
-      unselectedColor: "#A1A6B3",
-      unselectedIconColor: "#A1A6B3",
-      orbTop: "rgba(56, 152, 255, 0.34)",
-      orbMiddle: "rgba(30, 58, 96, 0.72)",
-      orbBottom: "rgba(37, 99, 235, 0.42)",
-      orbHighlight: "rgba(255, 255, 255, 0.28)",
-      orbBorder: "rgba(255, 255, 255, 0.22)",
-      orbRing: "rgba(0, 0, 0, 0.45)",
-      orbIconColor: "#8AC5FF",
+      unselectedColor: "#FFFFFF",
+      unselectedIconColor: "#FFFFFF",
+      orbTop: "rgba(39, 42, 49, 0.44)",
+      orbMiddle: "rgba(24, 26, 32, 0.38)",
+      orbBottom: "rgba(30, 33, 40, 0.44)",
+      orbHighlight: "rgba(255, 255, 255, 0.24)",
+      orbBorder: "rgba(255, 255, 255, 0.16)",
+      orbRing: "rgba(255, 255, 255, 0.10)",
+      orbIconColor: selectedColor,
     };
   }
-  const lensBase = flattenThemeColor(themeColorWithAlpha(primary, 0.08), "#FFFFFF");
-  const brightAccent = themeAccentWithContrast(primary, ["#000000"], 5.8);
+  const restPillSurface = flattenThemeColor("rgba(15, 23, 42, 0.075)", "#FFFFFF");
+  const selectedIconColor =
+    primary.toLowerCase() === "#1b4ed8"
+      ? "#007AFF"
+      : themeAccentWithContrast(primary, ["#000000"], 5.8);
   return {
-    surfaceTop: "rgba(255, 255, 255, 0.92)",
-    surfaceMiddle: "rgba(250, 252, 255, 0.80)",
-    surfaceBottom: "rgba(255, 255, 255, 0.90)",
-    highlightColor: "rgba(255, 255, 255, 0.98)",
-    borderColor: "rgba(15, 23, 42, 0.06)",
-    lensTop: "rgba(255, 255, 255, 0.98)",
-    lensBottom: themeColorWithAlpha(lensBase, 0.94),
-    lensBorderColor: themeColorWithAlpha(brightAccent, 0.18),
-    selectedColor: themeColorWithContrast(brightAccent, lensBase, 4.5),
-    selectedIconColor: brightAccent,
-    unselectedColor: "#647084",
-    unselectedIconColor: "#748196",
-    orbTop: "rgba(255, 255, 255, 0.95)",
-    orbMiddle: "rgba(240, 247, 255, 0.90)",
-    orbBottom: themeColorWithAlpha(
-      flattenThemeColor(themeColorWithAlpha(brightAccent, 0.12), "#F0F7FF"),
-      0.92,
-    ),
-    orbHighlight: "rgba(255, 255, 255, 0.92)",
-    orbBorder: "rgba(255, 255, 255, 0.98)",
-    orbRing: "rgba(15, 23, 42, 0.06)",
-    orbIconColor: brightAccent,
+    surfaceTop: "rgba(255, 255, 255, 0.40)",
+    surfaceMiddle: "rgba(255, 255, 255, 0.30)",
+    surfaceBottom: "rgba(255, 255, 255, 0.36)",
+    highlightColor: "rgba(255, 255, 255, 0.85)",
+    borderColor: "rgba(15, 23, 42, 0.08)",
+    lensTop: "rgba(15, 23, 42, 0.075)",
+    lensBottom: "rgba(15, 23, 42, 0.075)",
+    lensBorderColor: "rgba(255, 255, 255, 0.45)",
+    selectedColor: themeColorWithContrast(selectedIconColor, ["#e7e7e9", restPillSurface], 4.65),
+    selectedIconColor,
+    unselectedColor: "#111111",
+    unselectedIconColor: "#111111",
+    orbTop: "rgba(255, 255, 255, 0.40)",
+    orbMiddle: "rgba(255, 255, 255, 0.30)",
+    orbBottom: "rgba(255, 255, 255, 0.36)",
+    orbHighlight: "rgba(255, 255, 255, 0.85)",
+    orbBorder: "rgba(255, 255, 255, 0.45)",
+    orbRing: "rgba(15, 23, 42, 0.08)",
+    orbIconColor: selectedIconColor,
   };
 }
 

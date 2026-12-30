@@ -1077,6 +1077,7 @@ function AdaptiveWorkspaceLayoutContent(
             {floatingTabsEnabled && !workspacePage ? (
               <FloatingWorkspaceTabs
                 paneWidth={layout.listPaneWidth}
+                glassScopeId="workspace-sidebar"
                 onNewThread={handleStartNewTask}
                 onSelect={revealPrimarySidebar}
               />
@@ -1129,6 +1130,11 @@ function AdaptiveWorkspaceLayoutContent(
                   disabled={!(compactAndroidSettings || (layout.usesSplitView && workspacePage))}
                   sidebar={layout.usesSplitView}
                   paneWidth={layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined}
+                  glassScopeId={layout.usesSplitView ? "workspace-page" : "workspace-settings"}
+                  glassScopeActive={
+                    floatingTabsEnabled &&
+                    (compactAndroidSettings || (layout.usesSplitView && workspacePage))
+                  }
                   reserveSafeAreaBottom={
                     compactAndroidSettings || (layout.usesSplitView && workspacePage)
                   }
@@ -1146,6 +1152,7 @@ function AdaptiveWorkspaceLayoutContent(
                 <FloatingWorkspaceTabs
                   paneWidth={layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined}
                   fillWidth={compactAndroidSettings}
+                  glassScopeId={layout.usesSplitView ? "workspace-page" : "workspace-settings"}
                   onNewThread={handleStartNewTask}
                 />
               ) : compactAndroidSettings ? (

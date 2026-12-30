@@ -16,8 +16,12 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
-import Svg, { Circle, Defs, Ellipse, LinearGradient, Path, Stop } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
+import {
+  GlassOrb,
+  nativeGlassColor,
+} from "../features/layout/workspace/AndroidWorkspaceNavigation";
 import { androidWorkspaceNavigationColors } from "../features/layout/workspace/android-workspace-navigation-colors";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { resolveScaledTextRole } from "../lib/appearancePreferences";
@@ -29,6 +33,7 @@ export function ScrollComposeButton(props: {
   readonly onPress: () => void;
   readonly size?: number;
   readonly floatingGlass?: boolean;
+  readonly glassScopeId?: string;
   readonly className?: string;
   readonly style?: StyleProp<ViewStyle>;
 }) {
@@ -100,34 +105,16 @@ export function ScrollComposeButton(props: {
             orbAnimatedStyle,
           ]}
         >
-          <Svg
-            width={fabSize}
-            height={fabSize}
-            viewBox="0 0 60 60"
-            style={{ position: "absolute" }}
-          >
-            <Defs>
-              <LinearGradient id="compose-orb-fill" x1="15%" y1="5%" x2="85%" y2="95%">
-                <Stop offset="0%" stopColor={glass.orbTop} />
-                <Stop offset="54%" stopColor={glass.orbMiddle} />
-                <Stop offset="100%" stopColor={glass.orbBottom} />
-              </LinearGradient>
-              <LinearGradient id="compose-orb-highlight" x1="50%" y1="0%" x2="50%" y2="100%">
-                <Stop offset="0%" stopColor={glass.orbHighlight} />
-                <Stop offset="100%" stopColor="rgba(255, 255, 255, 0)" />
-              </LinearGradient>
-            </Defs>
-            <Circle
-              cx={30}
-              cy={30}
-              r={29.25}
-              fill="url(#compose-orb-fill)"
-              stroke={glass.orbRing}
-              strokeWidth={0.75}
-            />
-            <Circle cx={30} cy={30} r={28.5} fill="none" stroke={glass.orbBorder} strokeWidth={1} />
-            <Ellipse cx={30} cy={12} rx={16} ry={7} fill="url(#compose-orb-highlight)" />
-          </Svg>
+          <GlassOrb
+            scopeId={props.glassScopeId ?? ""}
+            dark={dark}
+            barTop={nativeGlassColor(glass.orbTop)}
+            barMid={nativeGlassColor(glass.orbMiddle)}
+            barBottom={nativeGlassColor(glass.orbBottom)}
+            borderColor={nativeGlassColor(glass.orbBorder)}
+            ringColor={nativeGlassColor(glass.orbRing)}
+            style={{ position: "absolute", width: fabSize, height: fabSize }}
+          />
           <Animated.View
             pointerEvents="none"
             style={[

@@ -70,6 +70,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly glassLensTop: number;
   readonly glassLensBottom: number;
   readonly glassLensBorderColor: number;
+  readonly glassScopeId?: string;
   readonly onTabSelected: (
     event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
   ) => void;
@@ -83,9 +84,56 @@ const TAB_TITLES = {
   settings: msg("Settings"),
 };
 
+export interface GlassSourceProps extends ViewProps {
+  readonly scopeId: string;
+  readonly active: boolean;
+}
+
+export interface GlassOrbProps extends ViewProps {
+  readonly scopeId: string;
+  readonly dark: boolean;
+  readonly barTop: number;
+  readonly barMid: number;
+  readonly barBottom: number;
+  readonly borderColor: number;
+  readonly ringColor: number;
+}
+
 const NativeNavigation = requireNativeView<NativeNavigationProps>("T3WorkspaceNavigation");
 
-function nativeColor(value: string) {
+function resolveGlassSourceView() {
+  try {
+    return requireNativeView<GlassSourceProps>("T3WorkspaceNavigation", "GlassSource");
+  } catch {
+    return null;
+  }
+}
+
+function resolveGlassOrbView() {
+  try {
+    return requireNativeView<GlassOrbProps>("T3WorkspaceNavigation", "GlassOrb");
+  } catch {
+    return null;
+  }
+}
+
+const NativeGlassSource = resolveGlassSourceView();
+const NativeGlassOrb = resolveGlassOrbView();
+
+export function GlassSource(props: GlassSourceProps) {
+  if (!NativeGlassSource) {
+    return <View style={props.style}>{props.children}</View>;
+  }
+  return <NativeGlassSource {...props} />;
+}
+
+export function GlassOrb(props: GlassOrbProps) {
+  if (!NativeGlassOrb) return null;
+  return <NativeGlassOrb {...props} />;
+}
+
+export function nativeGlassColor(value: string) {
+  if (typeof processColor !== "function") return 0;
   const color = processColor(value);
   return typeof color === "number" ? color : 0;
 }
@@ -96,6 +144,7 @@ export function AndroidWorkspaceNavigation(props: {
   readonly floating?: boolean;
   readonly fillWidth?: boolean;
   readonly paneWidth?: number;
+  readonly glassScopeId?: string;
   readonly onSelect?: () => void;
   /** The rail needs the whole workspace while it widens over the list. */
   readonly onOverlayChange?: (overlay: boolean) => void;
@@ -158,24 +207,27 @@ export function AndroidWorkspaceNavigation(props: {
         safeAreaTop={toolbar.paddingTop}
         safeAreaBottom={insets.bottom}
         headerHeight={toolbar.height}
-        containerColor={nativeColor(containerColor)}
-        selectedColor={nativeColor(selectedColor)}
-        selectedIconColor={nativeColor(floating ? floatingGlass.selectedIconColor : selectedColor)}
-        indicatorColor={nativeColor(indicatorColor)}
-        unselectedColor={nativeColor(unselectedColor)}
-        unselectedIconColor={nativeColor(
+        containerColor={nativeGlassColor(containerColor)}
+        selectedColor={nativeGlassColor(selectedColor)}
+        selectedIconColor={nativeGlassColor(
+          floating ? floatingGlass.selectedIconColor : selectedColor,
+        )}
+        indicatorColor={nativeGlassColor(indicatorColor)}
+        unselectedColor={nativeGlassColor(unselectedColor)}
+        unselectedIconColor={nativeGlassColor(
           floating ? floatingGlass.unselectedIconColor : unselectedColor,
         )}
-        actionColor={nativeColor(colors["--color-primary"])}
-        actionContentColor={nativeColor(colors["--color-primary-foreground"])}
-        glassSurfaceTop={nativeColor(floatingGlass.surfaceTop)}
-        glassSurfaceMiddle={nativeColor(floatingGlass.surfaceMiddle)}
-        glassSurfaceBottom={nativeColor(floatingGlass.surfaceBottom)}
-        glassHighlightColor={nativeColor(floatingGlass.highlightColor)}
-        glassBorderColor={nativeColor(floatingGlass.borderColor)}
-        glassLensTop={nativeColor(floatingGlass.lensTop)}
-        glassLensBottom={nativeColor(floatingGlass.lensBottom)}
-        glassLensBorderColor={nativeColor(floatingGlass.lensBorderColor)}
+        actionColor={nativeGlassColor(colors["--color-primary"])}
+        actionContentColor={nativeGlassColor(colors["--color-primary-foreground"])}
+        glassSurfaceTop={nativeGlassColor(floatingGlass.surfaceTop)}
+        glassSurfaceMiddle={nativeGlassColor(floatingGlass.surfaceMiddle)}
+        glassSurfaceBottom={nativeGlassColor(floatingGlass.surfaceBottom)}
+        glassHighlightColor={nativeGlassColor(floatingGlass.highlightColor)}
+        glassBorderColor={nativeGlassColor(floatingGlass.borderColor)}
+        glassLensTop={nativeGlassColor(floatingGlass.lensTop)}
+        glassLensBottom={nativeGlassColor(floatingGlass.lensBottom)}
+        glassLensBorderColor={nativeGlassColor(floatingGlass.lensBorderColor)}
+        glassScopeId={floating ? (props.glassScopeId ?? "") : ""}
         onTabSelected={(event) => {
           Keyboard.dismiss();
           const tab = event.nativeEvent.tab;
@@ -224,6 +276,7 @@ export function FloatingWorkspaceTabs(props: {
   readonly fillWidth?: boolean;
   readonly onNewThread: () => void;
   readonly paneWidth?: number;
+  readonly glassScopeId?: string;
   readonly onSelect?: () => void;
 }) {
   const insets = useSafeAreaInsets();

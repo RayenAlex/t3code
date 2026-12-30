@@ -12,14 +12,12 @@ import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Handler
@@ -80,6 +78,7 @@ internal object AndroidGlassDock {
     val unselected: Int,
     val selectedIcon: Int = selected,
     val unselectedIcon: Int = unselected,
+    val pageBg: Int = if (dark) 0xFF0E0F12.toInt() else 0xFFFFFFFF.toInt(),
   )
 
   private const val FAB_HIDING = "hiding"
@@ -98,18 +97,21 @@ internal object AndroidGlassDock {
   private const val ORB_SHOW_MS = 220L
   private const val ORB_HIDE_MS = 150L
   private const val HOLD_SLIDE_DELAY_MS = 90L
-  private const val LENS_BLEED_X_DP = 22f
-  private const val LENS_BLEED_Y_DP = 18f
+  private const val LENS_BLEED_X_DP = 44f
+  private const val LENS_BLEED_Y_DP = 36f
   private const val LENS_BULGE_PAD_X_DP = 4f
   private const val LENS_BULGE_PAD_Y_DP = 4.5f
   private const val LENS_HOLD_SCALE_X = 1.18f
   private const val LENS_HOLD_SCALE_Y = 1.28f
-  private const val LENS_MAX_STRETCH = 0.16f
+  private const val LENS_MIN_STRETCH = -0.24f
+  private const val LENS_MAX_STRETCH = 0.36f
+  private const val LENS_MAX_SKEW = 0.11f
+  private const val LENS_SKEW_TARGET_MAX = 0.10f
   private const val STATIONARY_STRETCH_DELAY_SEC = 0.04f
   private const val STATIONARY_DECAY_RATE = 14f
   private const val CAPSULE_HOLD_SCALE = 1.018f
-  private const val CAPSULE_MAX_SHIFT_DP = 4f
-  private const val CAPSULE_MAX_STRETCH = 0.025f
+  private const val CAPSULE_MAX_SHIFT_DP = 10f
+  private const val CAPSULE_MAX_STRETCH = 0.055f
   private const val ITEM_HIGHLIGHT_SCALE = 1.08f
   private const val ORB_HOLD_SCALE = 1.14f
   private const val RUBBER_BAND_CONSTANT = 0.55f
@@ -262,6 +264,7 @@ internal object AndroidGlassDock {
         unselected = unselected,
         selectedIcon = parseColor(json.optString("glassSelectedIcon")) ?: selected,
         unselectedIcon = parseColor(json.optString("glassUnselectedIcon")) ?: unselected,
+        pageBg = parseColor(json.optString("screenBg")) ?: fallback.pageBg,
       )
     dockRowRef?.get()?.applyPalette(paletteFor(dockRowRef?.get()?.context))
     scheduleSync()
@@ -299,38 +302,42 @@ internal object AndroidGlassDock {
     if (dark) {
       GlassPalette(
         dark = true,
-        barTop = 0xD12C2F3A.toInt(),
-        barMid = 0xC2181A21.toInt(),
-        barBottom = 0xD620232C.toInt(),
-        barBorder = 0x38FFFFFF.toInt(),
-        barRing = 0x94000000.toInt(),
-        lensTop = 0x423898FF.toInt(),
-        lensBottom = 0x1F3898FF.toInt(),
-        lensBorder = 0x38FFFFFF.toInt(),
-        orbTop = 0x573898FF.toInt(),
-        orbBottom = 0xD11E3A5F.toInt(),
+        barTop = 0x70272A31.toInt(),
+        barMid = 0x61181A20.toInt(),
+        barBottom = 0x701E2128.toInt(),
+        barBorder = 0x3DFFFFFF.toInt(),
+        barRing = 0x73000000.toInt(),
+        lensTop = 0x1BFFFFFF.toInt(),
+        lensBottom = 0x1BFFFFFF.toInt(),
+        lensBorder = 0x33FFFFFF.toInt(),
+        orbTop = 0x70272A31.toInt(),
+        orbBottom = 0x701E2128.toInt(),
         orbIcon = 0xFF7CC0FF.toInt(),
         selected = 0xFF7CC0FF.toInt(),
-        unselected = 0xFFA1A6B3.toInt(),
+        unselected = 0xFFFFFFFF.toInt(),
+        selectedIcon = 0xFF7CC0FF.toInt(),
+        unselectedIcon = 0xFFFFFFFF.toInt(),
+        pageBg = 0xFF0E0F12.toInt(),
       )
     } else {
       GlassPalette(
         dark = false,
-        barTop = 0xEBFFFFFF.toInt(),
-        barMid = 0xCCFAFCFF.toInt(),
-        barBottom = 0xE6FFFFFF.toInt(),
-        barBorder = 0xFAFFFFFF.toInt(),
-        barRing = 0x0F0F172A.toInt(),
-        lensTop = 0xFAFFFFFF.toInt(),
-        lensBottom = 0xF0EDF3FE.toInt(),
-        lensBorder = 0x2E4980FF.toInt(),
-        orbTop = 0xF2FFFFFF.toInt(),
-        orbBottom = 0xEBDAE7FF.toInt(),
-        orbIcon = 0xFF4980FF.toInt(),
-        selected = 0xFF3A6ADC.toInt(),
-        unselected = 0xFF647084.toInt(),
-        selectedIcon = 0xFF4980FF.toInt(),
-        unselectedIcon = 0xFF748196.toInt(),
+        barTop = 0x66FFFFFF.toInt(),
+        barMid = 0x4DFFFFFF.toInt(),
+        barBottom = 0x5CFFFFFF.toInt(),
+        barBorder = 0xD9FFFFFF.toInt(),
+        barRing = 0x140F172A.toInt(),
+        lensTop = 0x130F172A.toInt(),
+        lensBottom = 0x130F172A.toInt(),
+        lensBorder = 0x73FFFFFF.toInt(),
+        orbTop = 0x66FFFFFF.toInt(),
+        orbBottom = 0x57FFFFFF.toInt(),
+        orbIcon = 0xFF007AFF.toInt(),
+        selected = 0xFF0062CE.toInt(),
+        unselected = 0xFF111111.toInt(),
+        selectedIcon = 0xFF007AFF.toInt(),
+        unselectedIcon = 0xFF111111.toInt(),
+        pageBg = 0xFFFFFFFF.toInt(),
       )
     }
 
@@ -353,6 +360,7 @@ internal object AndroidGlassDock {
 
   private data class CompactHost(
     val contentColumn: LinearLayout,
+    val mainRow: LinearLayout,
     val container: FrameLayout,
   )
 
@@ -363,7 +371,7 @@ internal object AndroidGlassDock {
     val mainRow = contentColumn.parent as? LinearLayout ?: return null
     if (mainRow.orientation != LinearLayout.HORIZONTAL) return null
     val container = mainRow.parent as? FrameLayout ?: return null
-    return CompactHost(contentColumn, container)
+    return CompactHost(contentColumn, mainRow, container)
   }
 
   private fun isFabShown(fab: View?): Boolean =
@@ -451,6 +459,7 @@ internal object AndroidGlassDock {
     }
 
     dock.applyPalette(paletteFor(dock.context))
+    dock.attachBackdropSource(host.mainRow)
     dock.syncFromNativeBar(bar, dockHeightPx)
     dock.syncOrb(fab, showOrb, dockHeightPx, AndroidNavigationChrome.hasConnections)
 
@@ -568,6 +577,7 @@ internal object AndroidGlassDock {
     val dock = dockRowRef?.get()
     if (dock != null) {
       dock.cancelAnimations()
+      dock.detachBackdropSource()
       dock.visibility = View.GONE
       (dock.parent as? ViewGroup)?.removeView(dock)
       FloatingChrome.changed()
@@ -832,8 +842,11 @@ internal object AndroidGlassDock {
   }
 
   private class DockRow(context: Context) : LinearLayout(context) {
-    private val capsule = GlassTabCapsuleView(context)
-    private val orb = ComposeOrbView(context)
+    private val backdropCapture = GlassBackdropCapture()
+    private val optics: GlassOpticsApi33? =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassOpticsApi33() else null
+    private val capsule = GlassTabCapsuleView(context, backdropCapture, optics)
+    private val orb = ComposeOrbView(context, backdropCapture, optics)
     private var orbShown: Boolean? = null
     private var orbAnim: ValueAnimator? = null
     private var lastOrbHeight = -1
@@ -854,7 +867,22 @@ internal object AndroidGlassDock {
       addView(orb, orbLp)
     }
 
+    fun attachBackdropSource(mainRow: LinearLayout) {
+      backdropCapture.attach(mainRow, this) {
+        capsule.invalidateForBackdrop()
+        orb.invalidate()
+      }
+    }
+
+    fun detachBackdropSource() {
+      backdropCapture.detach()
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        optics?.release()
+      }
+    }
+
     fun applyPalette(palette: GlassPalette) {
+      backdropCapture.setFallbackBgColor(palette.pageBg)
       capsule.applyPalette(palette)
       orb.applyPalette(palette)
     }
@@ -918,6 +946,7 @@ internal object AndroidGlassDock {
             duration = ORB_SHOW_MS
             interpolator = STANDARD_INTERPOLATOR
             addUpdateListener { anim ->
+              backdropCapture.markDockOnlyFrame()
               val f = anim.animatedValue as Float
               orb.alpha = startAlpha + (targetAlpha - startAlpha) * f
               val s = startScale + (1f - startScale) * f
@@ -934,6 +963,7 @@ internal object AndroidGlassDock {
             duration = ORB_HIDE_MS
             interpolator = EXIT_INTERPOLATOR
             addUpdateListener { anim ->
+              backdropCapture.markDockOnlyFrame()
               val f = anim.animatedValue as Float
               orb.alpha = startAlpha * (1f - f)
               val s = startScale + (0.4f - startScale) * f
@@ -968,6 +998,7 @@ internal object AndroidGlassDock {
       orb.alpha = 0f
       orb.scaleX = 1f
       orb.scaleY = 1f
+      backdropCapture.discard()
     }
 
     fun cancelAnimations() {
@@ -975,6 +1006,11 @@ internal object AndroidGlassDock {
       orbAnim = null
       orb.cancelAnimations()
       capsule.cancelAnimations()
+    }
+
+    override fun onDetachedFromWindow() {
+      super.onDetachedFromWindow()
+      detachBackdropSource()
     }
   }
 
@@ -1084,15 +1120,18 @@ internal object AndroidGlassDock {
   }
 
   /**
-   * Independent rounded glass capsule base carrying the fill, soft shadow, optical cyan/ice-blue
-   * end refraction glows, top/bottom Fresnel rim highlights, and hairline outer ring.
+   * Independent rounded glass capsule base backed by AGSL refraction on API 33+ hardware canvases
+   * and a clean translucent gradient fallback on older APIs or software rendering.
    */
-  private class CapsuleBackdropView(context: Context) : View(context) {
+  private class CapsuleBackdropView(
+    context: Context,
+    private val capture: GlassBackdropCapture,
+    private val optics: GlassOpticsApi33?,
+  ) : View(context) {
     private val rect = RectF()
     private val borderRect = RectF()
+    private val winLoc = IntArray(2)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val leftGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rightGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val topArcPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bottomArcPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -1117,8 +1156,8 @@ internal object AndroidGlassDock {
       if (next == cachedPalette && cachedWidth == width && cachedHeight == height) return
       palette = next
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        outlineAmbientShadowColor = if (next.dark) 0x5C000000.toInt() else 0x0B0F172A.toInt()
-        outlineSpotShadowColor = if (next.dark) 0xA6000000.toInt() else 0x180F172A.toInt()
+        outlineAmbientShadowColor = if (next.dark) 0x4A000000.toInt() else 0x0B0F172A.toInt()
+        outlineSpotShadowColor = if (next.dark) 0x8A000000.toInt() else 0x160F172A.toInt()
       }
       cachedPalette = null
       invalidate()
@@ -1131,8 +1170,7 @@ internal object AndroidGlassDock {
       cachedWidth = wi
       cachedHeight = hi
       cachedPalette = palette
-      val topColor =
-        adjustAlphaForApi(if (palette.dark) palette.barTop else blendColor(palette.barTop, Color.WHITE, 0.25f))
+      val topColor = adjustAlphaForApi(palette.barTop)
       val midColor = adjustAlphaForApi(palette.barMid)
       val bottomColor = adjustAlphaForApi(palette.barBottom)
       fillPaint.shader =
@@ -1145,33 +1183,9 @@ internal object AndroidGlassDock {
           floatArrayOf(0f, 0.48f, 1f),
           Shader.TileMode.CLAMP,
         )
-      // Subtle cyan / ice-blue optical refraction glow hugging the rounded ends (mirrors iOS 26 screenshot).
-      val cyanLeft =
-        if (palette.dark) Color.argb(46, 96, 165, 250) else Color.argb(42, 125, 211, 252)
-      val cyanRight =
-        if (palette.dark) Color.argb(34, 56, 189, 248) else Color.argb(28, 147, 197, 253)
-      val glowRadius = h * 0.92f
-      leftGlowPaint.shader =
-        RadialGradient(
-          h * 0.34f,
-          h * 0.56f,
-          glowRadius,
-          cyanLeft,
-          withAlpha(cyanLeft, 0),
-          Shader.TileMode.CLAMP,
-        )
-      rightGlowPaint.shader =
-        RadialGradient(
-          w - h * 0.32f,
-          h * 0.52f,
-          glowRadius * 0.9f,
-          cyanRight,
-          withAlpha(cyanRight, 0),
-          Shader.TileMode.CLAMP,
-        )
       val inset = dp(context, 12f).coerceAtMost(w * 0.2f)
-      val topAlpha = if (palette.dark) 110 else 235
-      val botAlpha = if (palette.dark) 52 else 170
+      val topAlpha = if (palette.dark) 92 else 205
+      val botAlpha = if (palette.dark) 42 else 135
       topArcPaint.shader =
         LinearGradient(
           inset,
@@ -1214,27 +1228,65 @@ internal object AndroidGlassDock {
       if (w <= 0f || h <= 0f) return
       ensureShaders(w, h)
       val r = h / 2f
-      val ringHalf = ringPaint.strokeWidth / 2f
+      val fallbackRingStroke = dp(context, 0.75f).coerceAtLeast(1f)
+      val ringHalf = fallbackRingStroke / 2f
       rect.set(ringHalf, ringHalf, w - ringHalf, h - ringHalf)
-      canvas.drawRoundRect(rect, r - ringHalf, r - ringHalf, fillPaint)
-      canvas.drawRoundRect(rect, r - ringHalf, r - ringHalf, leftGlowPaint)
-      canvas.drawRoundRect(rect, r - ringHalf, r - ringHalf, rightGlowPaint)
-
+      val drewOptics =
+        if (
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            optics != null &&
+            optics.isAvailable &&
+            canvas.isHardwareAccelerated &&
+            capture.hasValidCapture
+        ) {
+          getLocationInWindow(winLoc)
+          val parentView = parent as? View
+          optics.drawCapsule(
+            canvas = canvas,
+            width = width,
+            height = height,
+            density = resources.displayMetrics.density,
+            dark = palette.dark,
+            capture = capture,
+            viewWindowX = winLoc[0],
+            viewWindowY = winLoc[1],
+            scaleX = (parentView?.scaleX ?: 1f) * scaleX,
+            scaleY = (parentView?.scaleY ?: 1f) * scaleY,
+          )
+        } else {
+          false
+        }
+      if (!drewOptics) {
+        canvas.drawRoundRect(rect, r - ringHalf, r - ringHalf, fillPaint)
+      }
       val rimInset = dp(context, 1f)
       borderRect.set(rimInset, rimInset, w - rimInset, h - rimInset)
-      canvas.drawRoundRect(borderRect, r - rimInset, r - rimInset, rimPaint)
-      canvas.drawRoundRect(rect, r - ringHalf, r - ringHalf, ringPaint)
-
-      val arcInset = dp(context, 12f).coerceAtMost(w * 0.2f)
-      if (w > arcInset * 2f) {
-        canvas.drawRect(arcInset, dp(context, 0.9f), w - arcInset, dp(context, 2.2f), topArcPaint)
-        canvas.drawRect(
-          arcInset,
-          h - dp(context, 1.9f),
-          w - arcInset,
-          h - dp(context, 0.9f),
-          bottomArcPaint,
-        )
+      if (!drewOptics) {
+        canvas.drawRoundRect(borderRect, r - rimInset, r - rimInset, rimPaint)
+      }
+      val ringStroke =
+        if (drewOptics) dp(context, 0.5f).coerceAtLeast(1f)
+        else fallbackRingStroke
+      val ringAlpha =
+        if (drewOptics && palette.dark) Color.alpha(palette.barRing).coerceAtMost(0x38)
+        else Color.alpha(palette.barRing)
+      val activeRingHalf = ringStroke / 2f
+      ringPaint.strokeWidth = ringStroke
+      ringPaint.alpha = ringAlpha
+      rect.set(activeRingHalf, activeRingHalf, w - activeRingHalf, h - activeRingHalf)
+      canvas.drawRoundRect(rect, r - activeRingHalf, r - activeRingHalf, ringPaint)
+      if (!drewOptics) {
+        val arcInset = dp(context, 12f).coerceAtMost(w * 0.2f)
+        if (w > arcInset * 2f) {
+          canvas.drawRect(arcInset, dp(context, 0.9f), w - arcInset, dp(context, 2.2f), topArcPaint)
+          canvas.drawRect(
+            arcInset,
+            h - dp(context, 1.9f),
+            w - arcInset,
+            h - dp(context, 0.9f),
+            bottomArcPaint,
+          )
+        }
       }
     }
   }
@@ -1266,6 +1318,21 @@ internal object AndroidGlassDock {
         invalidate()
       }
 
+    var opticsOverlayActive: Boolean = false
+      set(value) {
+        if (field == value) return
+        field = value
+        invalidate()
+      }
+
+    var skewX: Float = 0f
+      set(value) {
+        val clamped = value.coerceIn(-LENS_MAX_SKEW, LENS_MAX_SKEW)
+        if (field == clamped) return
+        field = clamped
+        invalidate()
+      }
+
     init {
       elevation = 0f
       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -1288,6 +1355,19 @@ internal object AndroidGlassDock {
       cachedPalette = palette
       val restTop = adjustAlphaForApi(palette.lensTop)
       val restBot = adjustAlphaForApi(palette.lensBottom)
+      if (t <= 0.01f) {
+        bodyPaint.shader =
+          LinearGradient(
+            rect.left,
+            rect.top,
+            rect.left,
+            rect.bottom,
+            intArrayOf(restTop, restBot),
+            null,
+            Shader.TileMode.CLAMP,
+          )
+        return
+      }
       val clearTop =
         if (palette.dark) Color.argb(92, 226, 240, 255) else Color.argb(214, 255, 255, 255)
       val clearMid =
@@ -1389,68 +1469,142 @@ internal object AndroidGlassDock {
       val r = bodyRect.height() / 2f
       ensureShaders(bodyRect, t)
 
-      // Clip out the droplet body in light mode so shadows only frame the perimeter and never gray out the glass center.
-      val shadowBoost = t.coerceIn(0f, 1f)
-      val baseShadowAlpha = if (palette.dark) 36 else 4
-      val liftShadowAlpha = if (palette.dark) 48 else 8
-      val shadowRgb = if (palette.dark) Color.rgb(15, 23, 42) else Color.rgb(30, 58, 110)
-      val shadowSave =
-        if (!palette.dark) {
-          bodyPath.rewind()
-          bodyPath.addRoundRect(bodyRect, r, r, Path.Direction.CW)
-          val save = canvas.save()
-          canvas.clipOutPath(bodyPath)
-          save
+      val skewSave =
+        if (abs(skewX) > 0.0005f) {
+          val s = canvas.save()
+          canvas.translate(w / 2f, h / 2f)
+          canvas.skew(skewX, 0f)
+          canvas.translate(-w / 2f, -h / 2f)
+          s
         } else {
           -1
         }
-      for (layer in 0..2) {
-        val spread = dp(context, (1.5f + layer * 2.2f) * (0.45f + 0.75f * shadowBoost))
-        val dy = dp(context, (1f + layer * 1.4f) * (0.5f + 0.7f * shadowBoost))
-        shadowRect.set(
-          bodyRect.left - spread * 0.55f,
-          bodyRect.top + dy - spread * 0.2f,
-          bodyRect.right + spread * 0.55f,
-          bodyRect.bottom + dy + spread * 0.65f,
-        )
-        val alpha = ((baseShadowAlpha + liftShadowAlpha * shadowBoost) * (1f - layer * 0.28f)).roundToInt()
-        shadowPaint.color = withAlpha(shadowRgb, alpha.coerceIn(0, 120))
-        canvas.drawRoundRect(shadowRect, r + spread * 0.5f, r + spread * 0.5f, shadowPaint)
-      }
-      if (shadowSave >= 0) {
-        canvas.restoreToCount(shadowSave)
-      }
+      try {
+        if (t <= 0.01f) {
+          bodyPaint.alpha = 255
+          canvas.drawRoundRect(bodyRect, r, r, bodyPaint)
+          return
+        }
 
-      canvas.drawRoundRect(bodyRect, r, r, bodyPaint)
-      if (shadowBoost > 0.02f) {
-        canvas.drawRoundRect(bodyRect, r, r, dispersionPaint)
-      }
-      canvas.drawRoundRect(bodyRect, r, r, rimPaint)
+        // Clip out the droplet body in light mode so shadows only frame the perimeter and never gray out the glass center.
+        val shadowBoost = t.coerceIn(0f, 1f)
+        val baseShadowAlpha = if (palette.dark) 36 else 4
+        val liftShadowAlpha = if (palette.dark) 48 else 8
+        val shadowRgb = if (palette.dark) Color.rgb(15, 23, 42) else Color.rgb(30, 58, 110)
+        val shadowSave =
+          if (!palette.dark) {
+            bodyPath.rewind()
+            bodyPath.addRoundRect(bodyRect, r, r, Path.Direction.CW)
+            val save = canvas.save()
+            canvas.clipOutPath(bodyPath)
+            save
+          } else {
+            -1
+          }
+        for (layer in 0..2) {
+          val spread = dp(context, (1.5f + layer * 2.2f) * (0.45f + 0.75f * shadowBoost))
+          val dy = dp(context, (1f + layer * 1.4f) * (0.5f + 0.7f * shadowBoost))
+          shadowRect.set(
+            bodyRect.left - spread * 0.55f,
+            bodyRect.top + dy - spread * 0.2f,
+            bodyRect.right + spread * 0.55f,
+            bodyRect.bottom + dy + spread * 0.65f,
+          )
+          val alpha = ((baseShadowAlpha + liftShadowAlpha * shadowBoost) * (1f - layer * 0.28f)).roundToInt()
+          shadowPaint.color = withAlpha(shadowRgb, alpha.coerceIn(0, 120))
+          canvas.drawRoundRect(shadowRect, r + spread * 0.5f, r + spread * 0.5f, shadowPaint)
+        }
+        if (shadowSave >= 0) {
+          canvas.restoreToCount(shadowSave)
+        }
 
-      val arcInset = bodyRect.height() * 0.30f
-      if (bodyRect.width() > arcInset * 2f) {
-        canvas.drawLine(
-          bodyRect.left + arcInset,
-          bodyRect.top + dp(context, 1.3f),
-          bodyRect.right - arcInset,
-          bodyRect.top + dp(context, 1.3f),
-          topArcPaint,
-        )
-        canvas.drawLine(
-          bodyRect.left + arcInset,
-          bodyRect.bottom - dp(context, 1.2f),
-          bodyRect.right - arcInset,
-          bodyRect.bottom - dp(context, 1.2f),
-          bottomArcPaint,
-        )
+        if (opticsOverlayActive) {
+          val restFade = (1f - shadowBoost * 3.5f).coerceIn(0f, 1f)
+          if (restFade > 0.01f) {
+            bodyPaint.alpha = (255f * restFade).roundToInt()
+            canvas.drawRoundRect(bodyRect, r, r, bodyPaint)
+            bodyPaint.alpha = 255
+          }
+          return
+        }
+
+        bodyPaint.alpha = 255
+        canvas.drawRoundRect(bodyRect, r, r, bodyPaint)
+        if (shadowBoost > 0.02f) {
+          canvas.drawRoundRect(bodyRect, r, r, dispersionPaint)
+        }
+        canvas.drawRoundRect(bodyRect, r, r, rimPaint)
+
+        val arcInset = bodyRect.height() * 0.30f
+        if (bodyRect.width() > arcInset * 2f) {
+          canvas.drawLine(
+            bodyRect.left + arcInset,
+            bodyRect.top + dp(context, 1.3f),
+            bodyRect.right - arcInset,
+            bodyRect.top + dp(context, 1.3f),
+            topArcPaint,
+          )
+          canvas.drawLine(
+            bodyRect.left + arcInset,
+            bodyRect.bottom - dp(context, 1.2f),
+            bodyRect.right - arcInset,
+            bodyRect.bottom - dp(context, 1.2f),
+            bottomArcPaint,
+          )
+        }
+      } finally {
+        if (skewSave >= 0) {
+          canvas.restoreToCount(skewSave)
+        }
       }
     }
   }
 
-  private class GlassTabCapsuleView(context: Context) : FrameLayout(context) {
-    private val backdrop = CapsuleBackdropView(context)
+  private class TabItemsRow(
+    context: Context,
+    private val optics: GlassOpticsApi33?,
+  ) : LinearLayout(context) {
+    init {
+      orientation = HORIZONTAL
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+      if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          optics != null &&
+          optics.isAvailable &&
+          canvas.isHardwareAccelerated &&
+          isHardwareAccelerated
+      ) {
+        optics.recordAndDrawItems(canvas, width, height) { rc -> super.dispatchDraw(rc) }
+      } else {
+        super.dispatchDraw(canvas)
+      }
+    }
+  }
+
+  private class GlassTabCapsuleView(
+    context: Context,
+    private val capture: GlassBackdropCapture,
+    private val optics: GlassOpticsApi33?,
+  ) : FrameLayout(context) {
+    private val backdrop = CapsuleBackdropView(context, capture, optics)
     private val lens = LiquidLensView(context)
-    private val itemsRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    private val itemsRow = TabItemsRow(context, optics)
+    private val lensOverlay =
+      object : View(context) {
+        override fun onDraw(canvas: Canvas) {
+          drawLensOverlay(canvas, -left.toFloat(), -top.toFloat())
+        }
+      }.apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        isClickable = false
+        isFocusable = false
+      }
+    private val updateLensGeometryRunnable = Runnable {
+      if (isAttachedToWindow) updateLensGeometry()
+    }
+    private val capsuleLoc = IntArray(2)
     private val itemViews = mutableListOf<TabItemView>()
     private var nativeRowRef: WeakReference<LinearLayout>? = null
     private var palette: GlassPalette = defaultPalette(false)
@@ -1458,6 +1612,7 @@ internal object AndroidGlassDock {
     private var selectedIndex = -1
     private var activeHighlightIndex = -1
     private var lensLaidOutWidth = -1
+    private var overlayHadContent = false
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var velocityTracker: VelocityTracker? = null
@@ -1472,6 +1627,7 @@ internal object AndroidGlassDock {
     private var lastMoveTimeMs = 0L
     private var idleSinceMoveSec = 0f
     private var smoothedVx = 0f
+    private var prevSmoothedVx = 0f
     private var pendingHoldSlide = false
     private val holdSlideRunnable = Runnable {
       pendingHoldSlide = false
@@ -1487,6 +1643,7 @@ internal object AndroidGlassDock {
     private val lensXSpring = Spring1D(0f)
     private val morphSpring = Spring1D(0f)
     private val stretchSpring = Spring1D(0f)
+    private val skewSpring = Spring1D(0f)
     private val capsuleScaleSpring = Spring1D(1f)
     private val capsuleOffsetXSpring = Spring1D(0f)
     private val capsuleStretchXSpring = Spring1D(0f)
@@ -1549,6 +1706,97 @@ internal object AndroidGlassDock {
           },
       )
       itemsRow.bringToFront()
+      // Overlay sits strictly above itemsRow (14dp) so HWUI composites the refracted droplet on top without ghosting.
+      lensOverlay.translationZ = dp(context, 16f)
+      addView(
+        lensOverlay,
+        LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+          .apply {
+            leftMargin = -bleedX
+            rightMargin = -bleedX
+            topMargin = -bleedY
+            bottomMargin = -bleedY
+          },
+      )
+      lensOverlay.bringToFront()
+    }
+
+    fun invalidateForBackdrop() {
+      backdrop.invalidate()
+      if (
+        morphSpring.value > 0.01f ||
+          abs(stretchSpring.value) > 0.008f ||
+          abs(skewSpring.value) > 0.003f ||
+          overlayHadContent
+      ) {
+        lensOverlay.invalidate()
+      }
+    }
+
+    private fun drawLensOverlay(canvas: Canvas, offsetX: Float, offsetY: Float) {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+      val opt = optics ?: return
+      if (!opt.isAvailable || !canvas.isHardwareAccelerated || !capture.hasValidCapture) return
+      if (isReduceMotionEnabled(context) || lens.visibility != View.VISIBLE) return
+      val m = morphSpring.value.coerceIn(0f, 1.25f)
+      val stretch = stretchSpring.value.coerceIn(LENS_MIN_STRETCH, LENS_MAX_STRETCH)
+      val skew = skewSpring.value.coerceIn(-LENS_MAX_SKEW, LENS_MAX_SKEW)
+      val dropletActive = m > 0.01f || abs(stretch) > 0.008f || abs(skew) > 0.003f
+      if (!dropletActive || lens.width <= 0 || lens.height <= 0) return
+
+      val bleedX = dp(context, LENS_BLEED_X_DP)
+      val bleedY = dp(context, LENS_BLEED_Y_DP)
+      val bulgeX = dp(context, LENS_BULGE_PAD_X_DP) * m
+      val bulgeY = dp(context, LENS_BULGE_PAD_Y_DP) * m
+      val localL = bleedX - bulgeX
+      val localT = bleedY - bulgeY
+      val localR = lens.width - bleedX + bulgeX
+      val localB = lens.height - bleedY + bulgeY
+      val px = lens.pivotX
+      val py = lens.pivotY
+      val sx = lens.scaleX
+      val sy = lens.scaleY
+      val dropLeft = lens.left + lens.translationX + px + (localL - px) * sx
+      val dropTop = lens.top + lens.translationY + py + (localT - py) * sy
+      val dropRight = lens.left + lens.translationX + px + (localR - px) * sx
+      val dropBottom = lens.top + lens.translationY + py + (localB - py) * sy
+      val dropWidth = (dropRight - dropLeft).roundToInt()
+      val dropHeight = (dropBottom - dropTop).roundToInt()
+      if (dropWidth < 2 || dropHeight < 2) return
+
+      val slotW = slotWidthPx()
+      val innerH = (height - 2 * dpInt(context, CAPSULE_PAD_DP)).toFloat()
+      val baseWidth = (slotW + dp(context, LENS_BULGE_PAD_X_DP) * 2f).roundToInt().coerceAtLeast(2)
+      val baseHeight = (innerH + dp(context, LENS_BULGE_PAD_Y_DP) * 2f).roundToInt().coerceAtLeast(2)
+
+      getLocationInWindow(capsuleLoc)
+      val save = canvas.save()
+      canvas.translate(offsetX, offsetY)
+      opt.drawDynamicDroplet(
+        canvas = canvas,
+        dropLeft = dropLeft,
+        dropTop = dropTop,
+        dropWidth = dropWidth,
+        dropHeight = dropHeight,
+        baseWidth = baseWidth,
+        baseHeight = baseHeight,
+        morphProgress = m,
+        stretch = stretch,
+        skewX = skew,
+        density = resources.displayMetrics.density,
+        dark = palette.dark,
+        capture = capture,
+        capsuleWindowX = capsuleLoc[0],
+        capsuleWindowY = capsuleLoc[1],
+        capsuleWidth = width,
+        capsuleHeight = height,
+        capsuleScaleX = scaleX,
+        capsuleScaleY = scaleY,
+        itemsLeft = itemsRow.left.toFloat(),
+        itemsTop = itemsRow.top.toFloat(),
+        drawCapsuleBackdrop = { rc -> opt.drawRecordedCapsuleInto(rc) },
+      )
+      canvas.restoreToCount(save)
     }
 
     fun applyPalette(next: GlassPalette) {
@@ -1640,7 +1888,12 @@ internal object AndroidGlassDock {
         if (slot.isSelected) nativeSelected = i
       }
 
-      updateLensGeometry()
+      if (isInLayout) {
+        removeCallbacks(updateLensGeometryRunnable)
+        post(updateLensGeometryRunnable)
+      } else {
+        updateLensGeometry()
+      }
       if (!gestureActive) {
         if (nativeSelected != selectedIndex) {
           moveLensTo(nativeSelected, animate = isLaidOut && selectedIndex >= 0)
@@ -1690,6 +1943,7 @@ internal object AndroidGlassDock {
     private fun maxLensCenterX(): Float = slotCenterInCapsule(itemViews.lastIndex)
 
     private fun applyLensVisuals() {
+      capture.markDockOnlyFrame()
       val slotW = slotWidthPx()
       val pad = dpInt(context, CAPSULE_PAD_DP)
       if (slotW > 0f) {
@@ -1697,9 +1951,23 @@ internal object AndroidGlassDock {
         lens.translationX = lensXSpring.value - baseCenter
       }
       val m = morphSpring.value.coerceIn(0f, 1.25f)
-      val stretch = stretchSpring.value.coerceIn(0f, LENS_MAX_STRETCH)
       val reduceMotion = isReduceMotionEnabled(context)
+      val stretch = if (reduceMotion) 0f else stretchSpring.value.coerceIn(LENS_MIN_STRETCH, LENS_MAX_STRETCH)
+      val skew = if (reduceMotion) 0f else skewSpring.value.coerceIn(-LENS_MAX_SKEW, LENS_MAX_SKEW)
+      val dropletActive = m > 0.01f || abs(stretch) > 0.008f || abs(skew) > 0.003f
+      val overlayActive =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          optics != null &&
+          optics.isAvailable &&
+          isHardwareAccelerated &&
+          capture.hasValidCapture &&
+          !reduceMotion
+      lens.opticsOverlayActive = overlayActive
       lens.morphProgress = if (reduceMotion) 0f else m
+      lens.skewX = skew
+      val prevScaleX = scaleX
+      val prevScaleY = scaleY
+      val prevTranslationX = translationX
       if (reduceMotion) {
         lens.scaleX = 1f
         lens.scaleY = 1f
@@ -1709,12 +1977,32 @@ internal object AndroidGlassDock {
       } else {
         val baseSx = 1f + (LENS_HOLD_SCALE_X - 1f) * m
         val baseSy = 1f + (LENS_HOLD_SCALE_Y - 1f) * m
-        lens.scaleX = baseSx + stretch
-        lens.scaleY = (baseSy - stretch * 0.56f).coerceAtLeast(0.88f)
+        val baseArea = baseSx * baseSy
+        // Area-preserving squash & stretch: pulling wide flattens, wall compression / brake narrows and pops tall.
+        val minSxForArea = maxOf(0.86f, baseArea / 1.66f)
+        val maxSxForArea = minOf(1.64f, baseArea / 0.92f)
+        val nextSx = (baseSx + stretch).coerceIn(minSxForArea, maxOf(minSxForArea, maxSxForArea))
+        val nextSy = baseArea / nextSx
+        lens.scaleX = nextSx
+        lens.scaleY = nextSy
         val capStretch = capsuleStretchXSpring.value
         scaleX = capsuleScaleSpring.value + capStretch
         scaleY = capsuleScaleSpring.value
         translationX = capsuleOffsetXSpring.value
+      }
+      val transformChanged =
+        abs(scaleX - prevScaleX) > 0.0005f ||
+          abs(scaleY - prevScaleY) > 0.0005f ||
+          abs(translationX - prevTranslationX) > 0.0005f ||
+          (prevScaleX != 1f && scaleX == 1f) ||
+          (prevScaleY != 1f && scaleY == 1f)
+      if (transformChanged) {
+        backdrop.invalidate()
+      }
+      val shouldShowOverlay = overlayActive && dropletActive
+      if (shouldShowOverlay || overlayHadContent) {
+        overlayHadContent = shouldShowOverlay
+        lensOverlay.invalidate()
       }
     }
 
@@ -1722,30 +2010,38 @@ internal object AndroidGlassDock {
       var moving = false
       if (!dragging) {
         val xStiffness = if (holding) 460f else 380f
-        val xDamping = if (holding) 0.72f else 0.66f
+        val xDamping = if (holding) 0.58f else 0.50f
         if (lensXSpring.step(dtSec, xStiffness, xDamping, epsilon = 0.25f)) moving = true
         stretchSpring.target = 0f
+        skewSpring.target = 0f
       } else {
         idleSinceMoveSec += dtSec
         if (idleSinceMoveSec > STATIONARY_STRETCH_DELAY_SEC) {
           val decay = exp(-dtSec * STATIONARY_DECAY_RATE)
           smoothedVx *= decay
           stretchSpring.target *= decay
-          if (abs(stretchSpring.target) < 0.001f) {
+          skewSpring.target *= decay
+          if (abs(stretchSpring.target) < 0.001f) stretchSpring.target = 0f
+          if (abs(skewSpring.target) < 0.001f) skewSpring.target = 0f
+          if (stretchSpring.target == 0f && skewSpring.target == 0f) {
             smoothedVx = 0f
-            stretchSpring.target = 0f
           }
         }
       }
-      val morphStiff = if (morphSpring.target > morphSpring.value) 320f else 360f
-      val morphDamp = if (morphSpring.target > morphSpring.value) 0.66f else 0.70f
+      val morphStiff = 340f
+      val morphDamp = if (morphSpring.target > morphSpring.value) 0.46f else 0.56f
       if (morphSpring.step(dtSec, morphStiff, morphDamp, epsilon = 0.004f)) moving = true
-      if (stretchSpring.step(dtSec, 280f, 0.72f, epsilon = 0.0005f)) moving = true
+      if (stretchSpring.step(dtSec, 260f, 0.40f, epsilon = 0.001f)) moving = true
+      if (skewSpring.step(dtSec, 220f, 0.36f, epsilon = 0.001f)) moving = true
       if (
         dragging &&
           (abs(smoothedVx) > 0.5f ||
             abs(stretchSpring.target) > 0.0005f ||
-            abs(stretchSpring.value) > 0.0005f)
+            abs(stretchSpring.value) > 0.001f ||
+            abs(stretchSpring.velocity) > 0.01f ||
+            abs(skewSpring.target) > 0.0005f ||
+            abs(skewSpring.value) > 0.001f ||
+            abs(skewSpring.velocity) > 0.005f)
       ) {
         moving = true
       }
@@ -1767,6 +2063,11 @@ internal object AndroidGlassDock {
       if (index !in itemViews.indices) return
       if (activeHighlightIndex != index && haptic) {
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (!isReduceMotionEnabled(context)) {
+          stretchSpring.velocity -= 1.8f
+          // Top lags forward slightly when the bottom briefly catches on a tab boundary.
+          skewSpring.velocity += if (smoothedVx >= 0f) -0.7f else 0.7f
+        }
       }
       activeHighlightIndex = index
       val enlarge = holding || dragging
@@ -1808,6 +2109,7 @@ internal object AndroidGlassDock {
         lensXSpring.snapTo(targetX)
         morphSpring.snapTo(0f)
         stretchSpring.snapTo(0f)
+        skewSpring.snapTo(0f)
         capsuleScaleSpring.snapTo(1f)
         capsuleOffsetXSpring.snapTo(0f)
         capsuleStretchXSpring.snapTo(0f)
@@ -1818,15 +2120,19 @@ internal object AndroidGlassDock {
       if (transferVx != 0f) {
         val maxTransfer = dp(context, 1200f)
         lensXSpring.velocity = transferVx.coerceIn(-maxTransfer, maxTransfer)
+        stretchSpring.velocity -= (1.5f + abs(transferVx) / dp(context, 700f)).coerceAtMost(3.6f)
+        // Bottom stops on release so the top whips forward along the travel direction (negative skew for right drag).
+        skewSpring.velocity -= (transferVx / dp(context, 1500f)).coerceIn(-1.4f, 1.4f)
       } else if (previousIndex != index && previousIndex >= 0) {
-        // Brief liquid stretch pulse on quick tap transitions.
+        // Brief liquid stretch and inertia tilt pulse on quick tap transitions.
         val dist = abs(targetX - lensXSpring.value)
-        val pulse = (dist / dp(context, 220f)).coerceIn(0.03f, 0.10f)
+        val pulse = (dist / dp(context, 220f)).coerceIn(0.04f, 0.14f)
         stretchSpring.value = maxOf(stretchSpring.value, pulse)
-        stretchSpring.target = 0f
+        skewSpring.velocity += if (targetX >= lensXSpring.value) 0.8f else -0.8f
       }
       morphSpring.target = 0f
       stretchSpring.target = 0f
+      skewSpring.target = 0f
       capsuleScaleSpring.target = 1f
       capsuleOffsetXSpring.target = 0f
       capsuleStretchXSpring.target = 0f
@@ -1853,6 +2159,7 @@ internal object AndroidGlassDock {
           lastMoveTimeMs = event.eventTime
           idleSinceMoveSec = 0f
           smoothedVx = 0f
+          prevSmoothedVx = 0f
           downSlot = indexAtX(pointerX)
           val currentCenter =
             if (lensXSpring.value > 0f) lensXSpring.value else slotCenterInCapsule(selectedIndex.coerceAtLeast(0))
@@ -1870,6 +2177,7 @@ internal object AndroidGlassDock {
           }
           if (!isReduceMotionEnabled(context)) {
             morphSpring.target = 1f
+            stretchSpring.velocity -= 2.0f
             capsuleScaleSpring.target = CAPSULE_HOLD_SCALE
             ensurePhysicsRunning()
           }
@@ -1907,7 +2215,9 @@ internal object AndroidGlassDock {
             if (abs(pointerX - lastMoveX) > 0.01f) {
               idleSinceMoveSec = 0f
             }
+            val prevVx = prevSmoothedVx
             smoothedVx = smoothedVx * 0.45f + instVx * 0.55f
+            prevSmoothedVx = smoothedVx
             lastMoveX = pointerX
             lastMoveTimeMs = event.eventTime
 
@@ -1930,13 +2240,32 @@ internal object AndroidGlassDock {
               }
             lensXSpring.snapTo(displayCenter)
             if (!isReduceMotionEnabled(context)) {
-              val normV = (abs(smoothedVx) / dp(context, 1400f)).coerceIn(0f, 1f)
-              stretchSpring.target = normV * LENS_MAX_STRETCH
+              if (overshoot != 0f) {
+                // Wall compression: pushing past the first/last tab squeezes narrow/tall and leans into the wall.
+                val edgeCompression = (abs(overshoot) / dp(context, 56f)).coerceIn(0f, 1f)
+                stretchSpring.target = -0.22f * edgeCompression
+                val wallSign = if (overshoot > 0f) 1f else -1f
+                skewSpring.target =
+                  (-wallSign * 0.06f * edgeCompression).coerceIn(-LENS_SKEW_TARGET_MAX, LENS_SKEW_TARGET_MAX)
+              } else {
+                // Android Canvas.skew(sx, 0) applies x' = x + sx*(y-cy), so positive sx lags the top left when dragging right.
+                stretchSpring.target =
+                  (abs(smoothedVx) / dp(context, 1550f)).coerceIn(0f, LENS_MAX_STRETCH)
+                skewSpring.target =
+                  (smoothedVx / dp(context, 2800f)).coerceIn(-LENS_SKEW_TARGET_MAX, LENS_SKEW_TARGET_MAX)
+              }
+              val reversal = prevVx * smoothedVx < 0f && abs(smoothedVx - prevVx) > dp(context, 180f)
+              val hardBrake = abs(smoothedVx) < abs(prevVx) * 0.55f && abs(prevVx - smoothedVx) > dp(context, 220f)
+              if (reversal) {
+                stretchSpring.velocity -= 2.2f
+              } else if (hardBrake) {
+                stretchSpring.velocity -= 1.2f
+              }
               val maxShift = dp(context, CAPSULE_MAX_SHIFT_DP)
               capsuleOffsetXSpring.target =
                 rubberBand(overshoot, dp(context, 24f)).coerceIn(-maxShift, maxShift)
               capsuleStretchXSpring.target =
-                (abs(overshoot) / dp(context, 160f)).coerceIn(0f, CAPSULE_MAX_STRETCH)
+                (abs(overshoot) / dp(context, 120f)).coerceIn(0f, CAPSULE_MAX_STRETCH)
             }
             val hovered = indexAtX(clampedCenter)
             updateActiveHighlight(hovered, haptic = true)
@@ -2054,6 +2383,8 @@ internal object AndroidGlassDock {
           lensXSpring.snapTo(slotCenterInCapsule(selectedIndex))
           morphSpring.snapTo(0f)
           stretchSpring.snapTo(0f)
+          skewSpring.snapTo(0f)
+          prevSmoothedVx = 0f
           capsuleScaleSpring.snapTo(1f)
           capsuleOffsetXSpring.snapTo(0f)
           capsuleStretchXSpring.snapTo(0f)
@@ -2066,12 +2397,14 @@ internal object AndroidGlassDock {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
       super.onLayout(changed, left, top, right, bottom)
       if (changed || lensLaidOutWidth != width - 2 * dpInt(context, CAPSULE_PAD_DP)) {
-        updateLensGeometry()
+        removeCallbacks(updateLensGeometryRunnable)
+        post(updateLensGeometryRunnable)
       }
     }
 
     override fun onDetachedFromWindow() {
       super.onDetachedFromWindow()
+      removeCallbacks(updateLensGeometryRunnable)
       cancelAnimations()
     }
 
@@ -2085,6 +2418,7 @@ internal object AndroidGlassDock {
       holding = false
       pendingHoldSlide = false
       idleSinceMoveSec = 0f
+      prevSmoothedVx = 0f
       if (physicsRunning) {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         physicsRunning = false
@@ -2093,17 +2427,28 @@ internal object AndroidGlassDock {
     }
   }
 
-  private class ComposeOrbView(context: Context) : FrameLayout(context) {
+  private class ComposeOrbView(
+    context: Context,
+    private val capture: GlassBackdropCapture,
+    private val optics: GlassOpticsApi33?,
+  ) : FrameLayout(context) {
     private val icon =
       ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
       }
+    private val winLoc = IntArray(2)
+    private val orbRect = RectF()
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var sheenWidth = -1
     private var sheenHeight = -1
     private var sheenDark: Boolean? = null
+    private var fillHeight = -1
+    private var fillPalette: GlassPalette? = null
     private var iconLoaded = false
     private var lastPaletteKey: Any? = null
     private var palette: GlassPalette = defaultPalette(false)
@@ -2116,6 +2461,7 @@ internal object AndroidGlassDock {
       object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
           if (!physicsRunning) return
+          capture.markDockOnlyFrame()
           val dtSec =
             if (lastFrameNanos == 0L) 1f / 60f
             else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
@@ -2147,7 +2493,7 @@ internal object AndroidGlassDock {
             outline.setOval(0, 0, view.width, view.height)
           }
         }
-      clipToOutline = true
+      clipToOutline = false
       val size = dpInt(context, 22f)
       addView(icon, LayoutParams(size, size, Gravity.CENTER))
     }
@@ -2157,25 +2503,10 @@ internal object AndroidGlassDock {
       if (key == lastPaletteKey) return
       palette = next
       lastPaletteKey = key
-      val ring =
-        GradientDrawable().apply {
-          shape = GradientDrawable.OVAL
-          setColor(Color.TRANSPARENT)
-          setStroke(dpInt(context, 0.75f).coerceAtLeast(1), next.barRing)
-        }
-      val fill =
-        GradientDrawable(
-          GradientDrawable.Orientation.TL_BR,
-          intArrayOf(adjustAlphaForApi(next.orbTop), adjustAlphaForApi(next.orbBottom)),
-        ).apply {
-          shape = GradientDrawable.OVAL
-          setStroke(dpInt(context, 1f).coerceAtLeast(1), next.barBorder)
-        }
-      val layers = LayerDrawable(arrayOf(fill, ring))
-      val ringInset = dpInt(context, 0.5f)
-      layers.setLayerInset(0, ringInset, ringInset, ringInset, ringInset)
+      fillPalette = null
+      val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
       val rippleColor = (next.orbIcon and 0x00FFFFFF) or 0x2B000000
-      background = RippleDrawable(ColorStateList.valueOf(rippleColor), layers, null)
+      background = RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
       if (!iconLoaded) {
         iconLoaded = true
         val resId = context.resources.getIdentifier("ic_t3_compose", "drawable", context.packageName)
@@ -2183,8 +2514,8 @@ internal object AndroidGlassDock {
       }
       icon.setColorFilter(next.orbIcon)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        outlineAmbientShadowColor = if (next.dark) 0x5C000000.toInt() else 0x0C0F172A.toInt()
-        outlineSpotShadowColor = if (next.dark) 0xA3000000.toInt() else 0x1A0F172A.toInt()
+        outlineAmbientShadowColor = if (next.dark) 0x4A000000.toInt() else 0x0C0F172A.toInt()
+        outlineSpotShadowColor = if (next.dark) 0x8A000000.toInt() else 0x180F172A.toInt()
       }
       invalidate()
     }
@@ -2222,12 +2553,77 @@ internal object AndroidGlassDock {
       val w = width
       val h = height
       if (w > 0 && h > 0) {
+        val drewOptics =
+          if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+              optics != null &&
+              optics.isAvailable &&
+              canvas.isHardwareAccelerated &&
+              capture.hasValidCapture
+          ) {
+            getLocationInWindow(winLoc)
+            val parentView = parent as? View
+            optics.drawOrb(
+              canvas = canvas,
+              width = w,
+              height = h,
+              density = resources.displayMetrics.density,
+              dark = palette.dark,
+              capture = capture,
+              viewWindowX = winLoc[0],
+              viewWindowY = winLoc[1],
+              scaleX = (parentView?.scaleX ?: 1f) * scaleX,
+              scaleY = (parentView?.scaleY ?: 1f) * scaleY,
+            )
+          } else {
+            false
+          }
+        if (fillHeight != h || fillPalette != palette) {
+          fillHeight = h
+          fillPalette = palette
+          fillPaint.shader =
+            LinearGradient(
+              0f,
+              0f,
+              w.toFloat(),
+              h.toFloat(),
+              adjustAlphaForApi(palette.orbTop),
+              adjustAlphaForApi(palette.orbBottom),
+              Shader.TileMode.CLAMP,
+            )
+          rimPaint.strokeWidth = dp(context, 1f).coerceAtLeast(1f)
+          rimPaint.color = palette.barBorder
+          ringPaint.strokeWidth = dp(context, 0.75f).coerceAtLeast(1f)
+          ringPaint.color = palette.barRing
+        }
+        val fallbackRingStroke = dp(context, 0.75f).coerceAtLeast(1f)
+        val ringHalf = fallbackRingStroke / 2f
+        orbRect.set(ringHalf, ringHalf, w - ringHalf, h - ringHalf)
+        if (!drewOptics) {
+          canvas.drawOval(orbRect, fillPaint)
+          val rimInset = dp(context, 1f)
+          orbRect.set(rimInset, rimInset, w - rimInset, h - rimInset)
+          canvas.drawOval(orbRect, rimPaint)
+          orbRect.set(ringHalf, ringHalf, w - ringHalf, h - ringHalf)
+        }
+        val ringStroke =
+          if (drewOptics) dp(context, 0.5f).coerceAtLeast(1f)
+          else fallbackRingStroke
+        val ringAlpha =
+          if (drewOptics && palette.dark) Color.alpha(palette.barRing).coerceAtMost(0x38)
+          else Color.alpha(palette.barRing)
+        val activeRingHalf = ringStroke / 2f
+        ringPaint.strokeWidth = ringStroke
+        ringPaint.alpha = ringAlpha
+        orbRect.set(activeRingHalf, activeRingHalf, w - activeRingHalf, h - activeRingHalf)
+        canvas.drawOval(orbRect, ringPaint)
+
         val boost = pressMorphSpring.value.coerceIn(0f, 1f)
         if (sheenWidth != w || sheenHeight != h || sheenDark != palette.dark) {
           sheenWidth = w
           sheenHeight = h
           sheenDark = palette.dark
-          val alpha = if (palette.dark) 62 else 156
+          val alpha = if (palette.dark) 48 else 128
           sheenPaint.shader =
             LinearGradient(
               0f,
@@ -2239,14 +2635,17 @@ internal object AndroidGlassDock {
               Shader.TileMode.CLAMP,
             )
         }
-        sheenPaint.alpha = (255 * (0.85f + 0.15f * boost)).roundToInt().coerceIn(0, 255)
-        canvas.drawOval(
-          dp(context, 8f),
-          dp(context, 2f),
-          w - dp(context, 8f),
-          h * (0.34f + 0.08f * boost),
-          sheenPaint,
-        )
+        if (!drewOptics || boost > 0.02f) {
+          sheenPaint.alpha =
+            (255 * if (drewOptics) 0.55f * boost else 0.85f + 0.15f * boost).roundToInt().coerceIn(0, 255)
+          canvas.drawOval(
+            dp(context, 8f),
+            dp(context, 2f),
+            w - dp(context, 8f),
+            h * (0.34f + 0.08f * boost),
+            sheenPaint,
+          )
+        }
         if (boost > 0.02f) {
           haloPaint.strokeWidth = dp(context, 1.4f + 0.8f * boost)
           haloPaint.color =

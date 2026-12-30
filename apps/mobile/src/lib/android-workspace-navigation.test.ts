@@ -9,7 +9,7 @@ import {
   flattenThemeColor,
   themeAccentWithContrast,
   themeColorContrastRatio,
-  themeColorWithAlpha,
+  themeColorWithContrast,
   type MobileThemeVariables,
 } from "./mobileTheme";
 import { linkedThreadStep, returnToAndroidWorkspaceList } from "./android-workspace-navigation";
@@ -199,34 +199,63 @@ describe("Android floating glass navigation colors", () => {
       ...overrides,
     }) as MobileThemeVariables;
 
-  it("brightens light-mode icons while keeping AA label contrast", () => {
+  it("aligns light-mode floating glass colors with the translucent neutral pill spec", () => {
     const colors = baseTheme({});
     const { floatingGlass, selectedColor, unselectedColor } = androidWorkspaceNavigationColors(
       colors,
       false,
       true,
     );
-    const lensBase = flattenThemeColor(themeColorWithAlpha("#1b4ed8", 0.08), "#FFFFFF");
-    const expectedBright = themeAccentWithContrast("#1b4ed8", ["#000000"], 5.8);
+    const restPillSurface = flattenThemeColor("rgba(15, 23, 42, 0.075)", "#FFFFFF");
 
-    expect(floatingGlass.selectedIconColor).toBe(expectedBright);
-    expect(floatingGlass.orbIconColor).toBe(expectedBright);
-    expect(floatingGlass.unselectedIconColor).toBe("#748196");
-    expect(floatingGlass.unselectedColor).toBe("#647084");
-    expect(selectedColor).toBe(floatingGlass.selectedColor);
-    expect(unselectedColor).toBe("#647084");
+    expect(floatingGlass.surfaceTop).toBe("rgba(255, 255, 255, 0.40)");
+    expect(floatingGlass.surfaceMiddle).toBe("rgba(255, 255, 255, 0.30)");
+    expect(floatingGlass.surfaceBottom).toBe("rgba(255, 255, 255, 0.36)");
+    expect(floatingGlass.highlightColor).toBe("rgba(255, 255, 255, 0.85)");
+    expect(floatingGlass.borderColor).toBe("rgba(15, 23, 42, 0.08)");
+    expect(floatingGlass.lensTop).toBe("rgba(15, 23, 42, 0.075)");
+    expect(floatingGlass.lensBottom).toBe("rgba(15, 23, 42, 0.075)");
+    expect(floatingGlass.lensBorderColor).toBe("rgba(255, 255, 255, 0.45)");
+    expect(floatingGlass.selectedIconColor).toBe("#007AFF");
+    expect(floatingGlass.orbIconColor).toBe("#007AFF");
+    expect(floatingGlass.selectedColor).toBe("#0062ce");
+    expect(floatingGlass.unselectedIconColor).toBe("#111111");
+    expect(floatingGlass.unselectedColor).toBe("#111111");
+    expect(selectedColor).toBe("#0062ce");
+    expect(unselectedColor).toBe("#111111");
     expect(
-      themeColorContrastRatio(floatingGlass.selectedIconColor, lensBase),
+      themeColorContrastRatio(floatingGlass.selectedIconColor, restPillSurface),
     ).toBeGreaterThanOrEqual(3);
-    expect(themeColorContrastRatio(floatingGlass.selectedColor, lensBase)).toBeGreaterThanOrEqual(
+    expect(themeColorContrastRatio(floatingGlass.selectedColor, "#e7e7e9")).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(themeColorContrastRatio(floatingGlass.selectedColor, "#edeeef")).toBeGreaterThanOrEqual(
       4.5,
     );
     expect(
+      themeColorContrastRatio(floatingGlass.selectedColor, restPillSurface),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
       themeColorContrastRatio(floatingGlass.unselectedColor, "#FFFFFF"),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const customTheme = androidWorkspaceNavigationColors(
+      baseTheme({ "--color-primary": "#7c3aed" }),
+      false,
+      true,
+    ).floatingGlass;
+    const expectedCustom = themeAccentWithContrast("#7c3aed", ["#000000"], 5.8);
+    expect(customTheme.selectedIconColor).toBe(expectedCustom);
+    expect(customTheme.orbIconColor).toBe(expectedCustom);
+    expect(themeColorContrastRatio(customTheme.selectedColor, "#e7e7e9")).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(
+      themeColorContrastRatio(customTheme.selectedColor, restPillSurface),
     ).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("preserves dark-mode floating glass colors with symmetric icon fields", () => {
+  it("aligns dark-mode floating glass colors with symmetric white and sky-blue roles", () => {
     const colors = baseTheme({
       "--color-screen": "#0a0a0a",
       "--color-grouped-card": "#1a1b1b",
@@ -239,10 +268,23 @@ describe("Android floating glass navigation colors", () => {
       "--color-primary-text": "#4b7cf3",
     });
     const { floatingGlass } = androidWorkspaceNavigationColors(colors, false, true);
+    const expectedSelected = themeColorWithContrast("#7CC0FF", ["#303033", "#383b44"], 4.8);
 
-    expect(floatingGlass.selectedIconColor).toBe(floatingGlass.selectedColor);
-    expect(floatingGlass.unselectedIconColor).toBe("#A1A6B3");
-    expect(floatingGlass.unselectedColor).toBe("#A1A6B3");
-    expect(floatingGlass.orbIconColor).toBe("#8AC5FF");
+    expect(floatingGlass.surfaceTop).toBe("rgba(39, 42, 49, 0.44)");
+    expect(floatingGlass.surfaceMiddle).toBe("rgba(24, 26, 32, 0.38)");
+    expect(floatingGlass.surfaceBottom).toBe("rgba(30, 33, 40, 0.44)");
+    expect(floatingGlass.lensTop).toBe("rgba(255, 255, 255, 0.105)");
+    expect(floatingGlass.lensBottom).toBe("rgba(255, 255, 255, 0.105)");
+    expect(floatingGlass.selectedColor).toBe(expectedSelected);
+    expect(floatingGlass.selectedIconColor).toBe(expectedSelected);
+    expect(floatingGlass.orbIconColor).toBe(expectedSelected);
+    expect(themeColorContrastRatio(floatingGlass.selectedColor, "#303033")).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(themeColorContrastRatio(floatingGlass.selectedColor, "#383b44")).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(floatingGlass.unselectedIconColor).toBe("#FFFFFF");
+    expect(floatingGlass.unselectedColor).toBe("#FFFFFF");
   });
 });

@@ -396,51 +396,54 @@ function androidMenuColors(v: MobileThemeVariables) {
 function androidGlassDockColors(v: MobileThemeVariables, appearance: MobileThemeAppearance) {
   const primary = v["--color-primary"];
   const primaryText = v["--color-primary-text"];
-  const docked = androidDockedNavColors(v);
   if (appearance === "dark") {
+    const isDefaultDarkBlue =
+      primary.toLowerCase() === "#3b6ef0" ||
+      primaryText.toLowerCase() === "#4b7cf3" ||
+      primaryText.toLowerCase() === "#5987f4";
+    const darkSelected = isDefaultDarkBlue
+      ? "#7cc0ff"
+      : themeColorWithContrast(primaryText, ["#303033", "#383b44"], 4.8);
     return {
-      glassBarTop: themeColorWithAlpha("#2c2f3a", 0.82),
-      glassBarMid: themeColorWithAlpha("#181a21", 0.76),
-      glassBarBottom: themeColorWithAlpha("#20232c", 0.84),
-      glassBarBorder: themeColorWithAlpha("#ffffff", 0.22),
-      glassBarRing: themeColorWithAlpha("#000000", 0.58),
-      glassLensTop: themeColorWithAlpha(primary, 0.26),
-      glassLensBottom: themeColorWithAlpha(primary, 0.12),
-      glassLensBorder: themeColorWithAlpha("#ffffff", 0.22),
-      glassOrbTop: themeColorWithAlpha(primary, 0.34),
-      glassOrbBottom: themeColorWithAlpha(
-        flattenThemeColor(themeColorWithAlpha(primary, 0.36), "#1e293b"),
-        0.82,
-      ),
-      glassOrbIcon: primaryText,
-      glassSelected: primaryText,
-      glassSelectedIcon: primaryText,
-      glassUnselected: docked.unselectedColor,
-      glassUnselectedIcon: docked.unselectedColor,
+      glassBarTop: themeColorWithAlpha("#272a31", 0.44),
+      glassBarMid: themeColorWithAlpha("#181a20", 0.38),
+      glassBarBottom: themeColorWithAlpha("#1e2128", 0.44),
+      glassBarBorder: themeColorWithAlpha("#ffffff", 0.24),
+      glassBarRing: themeColorWithAlpha("#000000", 0.45),
+      glassLensTop: themeColorWithAlpha("#ffffff", 0.105),
+      glassLensBottom: themeColorWithAlpha("#ffffff", 0.105),
+      glassLensBorder: themeColorWithAlpha("#ffffff", 0.2),
+      glassOrbTop: themeColorWithAlpha("#272a31", 0.44),
+      glassOrbBottom: themeColorWithAlpha("#1e2128", 0.44),
+      glassOrbIcon: darkSelected,
+      glassSelected: darkSelected,
+      glassSelectedIcon: darkSelected,
+      glassUnselected: "#ffffff",
+      glassUnselectedIcon: "#ffffff",
     };
   }
-  const lightLensSurface = flattenThemeColor(themeColorWithAlpha(primary, 0.08), "#ffffff");
-  const brightAccent = themeAccentWithContrast(primary, ["#000000"], 5.8);
-  const brightSelectedLabel = themeColorWithContrast(brightAccent, lightLensSurface, 4.5);
+  const restPillSurface = flattenThemeColor(themeColorWithAlpha("#0f172a", 0.075), "#ffffff");
+  const isDefaultBlue = primary.toLowerCase() === "#1b4ed8";
+  const selectedIcon = isDefaultBlue
+    ? "#007aff"
+    : themeAccentWithContrast(primary, ["#000000"], 5.8);
+  const selectedLabel = themeColorWithContrast(selectedIcon, ["#e7e7e9", restPillSurface], 4.65);
   return {
-    glassBarTop: themeColorWithAlpha("#ffffff", 0.92),
-    glassBarMid: themeColorWithAlpha("#fafcff", 0.8),
-    glassBarBottom: themeColorWithAlpha("#ffffff", 0.9),
-    glassBarBorder: themeColorWithAlpha("#ffffff", 0.98),
-    glassBarRing: themeColorWithAlpha("#0f172a", 0.06),
-    glassLensTop: themeColorWithAlpha("#ffffff", 0.98),
-    glassLensBottom: themeColorWithAlpha(lightLensSurface, 0.94),
-    glassLensBorder: themeColorWithAlpha(brightAccent, 0.18),
-    glassOrbTop: themeColorWithAlpha("#ffffff", 0.95),
-    glassOrbBottom: themeColorWithAlpha(
-      flattenThemeColor(themeColorWithAlpha(brightAccent, 0.12), "#f0f7ff"),
-      0.92,
-    ),
-    glassOrbIcon: brightAccent,
-    glassSelected: brightSelectedLabel,
-    glassSelectedIcon: brightAccent,
-    glassUnselected: "#647084",
-    glassUnselectedIcon: "#748196",
+    glassBarTop: themeColorWithAlpha("#ffffff", 0.4),
+    glassBarMid: themeColorWithAlpha("#ffffff", 0.3),
+    glassBarBottom: themeColorWithAlpha("#ffffff", 0.36),
+    glassBarBorder: themeColorWithAlpha("#ffffff", 0.85),
+    glassBarRing: themeColorWithAlpha("#0f172a", 0.08),
+    glassLensTop: themeColorWithAlpha("#0f172a", 0.075),
+    glassLensBottom: themeColorWithAlpha("#0f172a", 0.075),
+    glassLensBorder: themeColorWithAlpha("#ffffff", 0.45),
+    glassOrbTop: themeColorWithAlpha("#ffffff", 0.4),
+    glassOrbBottom: themeColorWithAlpha("#ffffff", 0.34),
+    glassOrbIcon: selectedIcon,
+    glassSelected: selectedLabel,
+    glassSelectedIcon: selectedIcon,
+    glassUnselected: "#111111",
+    glassUnselectedIcon: "#111111",
   };
 }
 

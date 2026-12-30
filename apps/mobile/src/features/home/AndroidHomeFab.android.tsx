@@ -19,6 +19,8 @@ import {
   WorkspaceTabsContext,
   useWorkspaceTabControls,
 } from "../layout/workspace/WorkspaceTabsContext";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { GlassSource } from "../layout/workspace/AndroidWorkspaceNavigation";
 import {
   FLOATING_TABS,
   floatingTabsBarWidth,
@@ -76,6 +78,10 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
   const suppressionContext = props.disabled ? parentAcquireSuppression : acquireSuppression;
 
   const active = !props.disabled;
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const glassScopeId = props.glassScopeId;
+  const glassSourceActive =
+    active && floatingTabsEnabled && tabActive && (props.glassScopeActive ?? true);
   const fabActive =
     active &&
     suppressedCount === 0 &&
@@ -101,15 +107,25 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
           : insets
       : insets;
 
+  const content = (
+    <SafeAreaInsetsContext value={contentInsets}>{props.children}</SafeAreaInsetsContext>
+  );
+
   // Remount only the FAB when its font or pane changes to clear the cached expanded width.
-  // Floating navigation shares this row; Material split views put New thread in the rail.
+  // Keep ScrollComposeButton outside GlassSource to prevent self-capture recursion.
   return (
     <View className="flex-1" onLayout={(event) => setLayoutWidth(event.nativeEvent.layout.width)}>
       <WorkspaceTabsContext value={context}>
         <FabScrollContext value={onScroll}>
           <FabTopContext value={fabTop}>
             <FabSuppressionContext value={suppressionContext}>
-              <SafeAreaInsetsContext value={contentInsets}>{props.children}</SafeAreaInsetsContext>
+              {glassScopeId && props.wrapGlassSource !== false ? (
+                <GlassSource scopeId={glassScopeId} active={glassSourceActive} style={{ flex: 1 }}>
+                  {content}
+                </GlassSource>
+              ) : (
+                content
+              )}
             </FabSuppressionContext>
           </FabTopContext>
         </FabScrollContext>
@@ -119,6 +135,7 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
           key={`${appearance.baseFontSize}:${fontScale}:${floatingWidth}:${floatingTabsEnabled}`}
           size={size}
           floatingGlass={floatingTabsEnabled}
+          glassScopeId={glassScopeId}
           expanded={floatingTabsEnabled ? false : expanded}
           onPress={props.onStartNewTask}
           className="absolute"

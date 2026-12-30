@@ -1,6 +1,12 @@
 package expo.modules.t3nativecontrols
 
 import android.content.Context
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint
+import android.graphics.Path as AndroidPath
+import android.graphics.RectF
+import android.os.Build
+import android.os.IBinder
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
@@ -49,17 +55,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -67,18 +77,28 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
@@ -98,7 +118,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -190,7 +212,44 @@ class T3WorkspaceNavigationModule : Module() {
       Prop("glassLensBorderColor") { view: T3WorkspaceNavigationView, value: Int ->
         view.glassLensBorderColor = value
       }
+      Prop("glassScopeId") { view: T3WorkspaceNavigationView, value: String? ->
+        view.glassScopeId = value ?: ""
+      }
       Events("onTabSelected", "onNewThread", "onOverlayChange")
+    }
+    View(T3GlassSourceView::class) {
+      Name("GlassSource")
+      GroupView<T3GlassSourceView> {}
+      Prop("scopeId") { view: T3GlassSourceView, value: String? ->
+        view.scopeId = value ?: ""
+      }
+      Prop("active") { view: T3GlassSourceView, value: Boolean ->
+        view.active = value
+      }
+    }
+    View(T3GlassOrbView::class) {
+      Name("GlassOrb")
+      Prop("scopeId") { view: T3GlassOrbView, value: String? ->
+        view.scopeId = value ?: ""
+      }
+      Prop("dark") { view: T3GlassOrbView, value: Boolean ->
+        view.dark = value
+      }
+      Prop("barTop") { view: T3GlassOrbView, value: Int ->
+        view.barTop = value
+      }
+      Prop("barMid") { view: T3GlassOrbView, value: Int ->
+        view.barMid = value
+      }
+      Prop("barBottom") { view: T3GlassOrbView, value: Int ->
+        view.barBottom = value
+      }
+      Prop("borderColor") { view: T3GlassOrbView, value: Int ->
+        view.borderColor = value
+      }
+      Prop("ringColor") { view: T3GlassOrbView, value: Int ->
+        view.ringColor = value
+      }
     }
   }
 }
@@ -199,13 +258,28 @@ class T3WorkspaceNavigationModule : Module() {
 class T3WorkspaceNavigationView(
   context: Context,
   appContext: AppContext
-) : ExpoView(context, appContext) {
+) : ExpoView(context, appContext), GlassBackdropConsumer {
   // Compose must remeasure native children when Yoga resizes the folded window.
   override val shouldUseAndroidLayout = true
 
   private val onTabSelected by EventDispatcher()
   private val onNewThread by EventDispatcher()
   private val onOverlayChange by EventDispatcher()
+  private var registeredToken: IBinder? = null
+  private var registeredScopeId: String = ""
+  private val backdropTick = mutableIntStateOf(0)
+  private val capsuleCache: Any? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      GlassOpticsApi33.createCapsuleCache()
+    } else {
+      null
+    }
+  private val lensCache: Any? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      GlassOpticsApi33.createLensCache()
+    } else {
+      null
+    }
   var tabs by mutableStateOf(listOf("threads", "pullRequests", "issues", "usage", "settings"))
   var tabTitles by mutableStateOf(emptyMap<String, String>())
   var expandedTabTitles by mutableStateOf(emptyMap<String, String>())
@@ -235,6 +309,38 @@ class T3WorkspaceNavigationView(
   var glassLensTop by mutableStateOf(0)
   var glassLensBottom by mutableStateOf(0)
   var glassLensBorderColor by mutableStateOf(0)
+  var glassScopeId by mutableStateOf("")
+
+  override fun onGlassBackdropInvalidated() {
+    if (floating && !rail && glassScopeId.isNotEmpty()) {
+      backdropTick.intValue += 1
+    }
+  }
+
+  private fun syncGlassConsumerRegistration() {
+    val activeScope = if (isAttachedToWindow && floating && !rail) glassScopeId else ""
+    val token = if (activeScope.isNotEmpty()) windowToken else null
+    if (token === registeredToken && activeScope == registeredScopeId) return
+    val oldToken = registeredToken
+    val oldScope = registeredScopeId
+    registeredToken = null
+    registeredScopeId = ""
+    if (oldToken != null && oldScope.isNotEmpty()) {
+      GlassScopeRegistry.unregisterConsumer(oldToken, oldScope, this)
+    }
+    if (token != null && activeScope.isNotEmpty()) {
+      registeredToken = token
+      registeredScopeId = activeScope
+      GlassScopeRegistry.registerConsumer(token, activeScope, this)
+    }
+  }
+
+  private fun discardOpticsCaches() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      (capsuleCache as? GlassOpticsApi33.SurfaceEffectCache)?.discard()
+      (lensCache as? GlassOpticsApi33.LensEffectCache)?.discard()
+    }
+  }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     // Fabric measures the replacement bar before attaching it on a fold.
@@ -255,7 +361,20 @@ class T3WorkspaceNavigationView(
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    syncGlassConsumerRegistration()
     requestLayout()
+  }
+
+  override fun onDetachedFromWindow() {
+    val oldToken = registeredToken
+    val oldScope = registeredScopeId
+    registeredToken = null
+    registeredScopeId = ""
+    if (oldToken != null && oldScope.isNotEmpty()) {
+      GlassScopeRegistry.unregisterConsumer(oldToken, oldScope, this)
+    }
+    discardOpticsCaches()
+    super.onDetachedFromWindow()
   }
 
   init {
@@ -317,8 +436,19 @@ class T3WorkspaceNavigationView(
   private fun floatingTabs() {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val hostView = this
+    val activeScopeId = glassScopeId
+    DisposableEffect(activeScopeId, floating, rail) {
+      syncGlassConsumerRegistration()
+      onDispose {
+        if (!floating || rail) {
+          syncGlassConsumerRegistration()
+        }
+      }
+    }
     val reduceMotion = remember(context) {
       try {
         Settings.Global.getFloat(
@@ -339,10 +469,10 @@ class T3WorkspaceNavigationView(
       if (glassSurfaceBottom != 0) Color(glassSurfaceBottom) else fallbackContainer
     val highlightColor =
       if (glassHighlightColor != 0) Color(glassHighlightColor)
-      else Color.White.copy(alpha = if (dark) 0.28f else 0.9f)
+      else Color.White.copy(alpha = if (dark) 0.28f else 0.85f)
     val borderColor =
       if (glassBorderColor != 0) Color(glassBorderColor)
-      else Color.White.copy(alpha = if (dark) 0.16f else 0.65f)
+      else if (dark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.08f)
     val lensTop = if (glassLensTop != 0) Color(glassLensTop) else fallbackIndicator
     val lensBottom = if (glassLensBottom != 0) Color(glassLensBottom) else fallbackIndicator
     val lensBorder =
@@ -358,12 +488,94 @@ class T3WorkspaceNavigationView(
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
     val lensIndex = remember { Animatable(selectedIndex.toFloat()) }
     val pressProgress = remember { Animatable(0f) }
-    val dragVelocity = remember { Animatable(0f) }
+    val stretchSpring = remember { JellySpring1D(0f) }
+    val skewSpring = remember { JellySpring1D(0f) }
+    val jellyStretch = remember { mutableFloatStateOf(0f) }
+    val jellySkew = remember { mutableFloatStateOf(0f) }
+    val jellyState = remember {
+      object {
+        var physicsJob: Job? = null
+        var idleSinceMoveSec = 0f
+        var draggingNow = false
+        var smoothedVelocity = 0f
+      }
+    }
     val edgeOverscroll = remember { Animatable(0f) }
+
+    fun stopAndResetJelly() {
+      jellyState.physicsJob?.cancel()
+      jellyState.physicsJob = null
+      jellyState.idleSinceMoveSec = 0f
+      jellyState.draggingNow = false
+      jellyState.smoothedVelocity = 0f
+      stretchSpring.reset()
+      skewSpring.reset()
+      jellyStretch.floatValue = 0f
+      jellySkew.floatValue = 0f
+    }
+
+    fun ensureJellyPhysics() {
+      if (currentReduceMotion || jellyState.physicsJob?.isActive == true) return
+      jellyState.physicsJob = scope.launch {
+        var lastNanos = 0L
+        while (true) {
+          val now = withFrameNanos { it }
+          val dtSec =
+            if (lastNanos == 0L) 0.016f
+            else ((now - lastNanos) / 1e9f).coerceIn(0.001f, 0.032f)
+          lastNanos = now
+          if (jellyState.draggingNow) {
+            jellyState.idleSinceMoveSec += dtSec
+            if (jellyState.idleSinceMoveSec > 0.04f && abs(edgeOverscroll.value) <= 0.005f) {
+              val decay = exp(-dtSec * 11f)
+              jellyState.smoothedVelocity *= decay
+              stretchSpring.target *= decay
+              skewSpring.target *= decay
+            }
+          }
+          val stretchMoving = stretchSpring.step(dtSec, 260f, 0.40f, 0.001f)
+          val skewMoving = skewSpring.step(dtSec, 220f, 0.36f, 0.001f)
+          jellyStretch.floatValue = stretchSpring.value
+          jellySkew.floatValue = skewSpring.value
+          val awaitingStationaryDecay =
+            jellyState.draggingNow &&
+              abs(edgeOverscroll.value) <= 0.005f &&
+              (abs(jellyState.smoothedVelocity) > 0.005f ||
+                abs(stretchSpring.target) > 0.001f ||
+                abs(skewSpring.target) > 0.001f)
+          if (!stretchMoving && !skewMoving && !awaitingStationaryDecay) {
+            stretchSpring.value = stretchSpring.target
+            skewSpring.value = skewSpring.target
+            jellyStretch.floatValue = stretchSpring.value
+            jellySkew.floatValue = skewSpring.value
+            break
+          }
+        }
+        jellyState.physicsJob = null
+      }
+    }
+
+    DisposableEffect(Unit) {
+      onDispose {
+        stopAndResetJelly()
+      }
+    }
+    LaunchedEffect(reduceMotion) {
+      if (reduceMotion) {
+        stopAndResetJelly()
+      }
+    }
     var isGestureActive by remember { mutableStateOf(false) }
     var hoverIndex by remember { mutableStateOf<Int?>(null) }
     // Holds (fromTab, targetTab) only until JS reports any tab other than fromTab.
     var pendingSelection by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // Unscaled origin inside padding(shadowInset), avoiding double-subtracting shadow/inner padding.
+    val pillOriginInWindow = remember { floatArrayOf(0f, 0f) }
+    val capsulePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val capsuleRect = remember { RectF() }
+    val lensClipPath = remember { AndroidPath() }
+    val lensDrawScope = remember { CanvasDrawScope() }
+    val tabRowLayer = rememberGraphicsLayer()
 
     LaunchedEffect(selectedTab, tabs, isGestureActive, reduceMotion) {
       if (isGestureActive) return@LaunchedEffect
@@ -393,12 +605,15 @@ class T3WorkspaceNavigationView(
 
     val innerPadding = 5.dp
     val shadowInset = 8.dp
+    val innerPaddingPx = with(density) { innerPadding.toPx() }
     val p = if (reduceMotion) 0f else pressProgress.value.coerceIn(0f, 1.25f)
     val overscroll = if (reduceMotion) 0f else edgeOverscroll.value
-    val speed = if (reduceMotion) 0f else abs(dragVelocity.value).coerceIn(0f, 1.5f)
-    val pillScaleX = 1f + 0.018f * p + abs(overscroll) * 0.055f
-    val pillScaleY = 1f + 0.018f * p - abs(overscroll) * 0.025f
-    val pillShiftPx = with(density) { (overscroll * 10f).dp.toPx() }
+    val stretch = if (reduceMotion) 0f else jellyStretch.floatValue.coerceIn(-0.24f, 0.36f)
+    val skew = if (reduceMotion) 0f else jellySkew.floatValue.coerceIn(-0.11f, 0.11f)
+    val opticalMorph = if (reduceMotion) 0f else (p + abs(stretch) * 0.55f + abs(skew) * 1.4f).coerceIn(0f, 1f)
+    val pillScaleX = 1f + 0.022f * p + abs(overscroll) * 0.08f
+    val pillScaleY = 1f + 0.022f * p - abs(overscroll) * 0.04f
+    val pillShiftPx = with(density) { (overscroll * 14f).dp.toPx() }
     val lensPosition = lensIndex.value
     val pillBrush = Brush.verticalGradient(listOf(surfaceTop, surfaceMiddle, surfaceBottom))
     val highlightBrush = Brush.horizontalGradient(
@@ -421,6 +636,7 @@ class T3WorkspaceNavigationView(
       p.coerceIn(0f, 1f),
     )
     val lensBrush = Brush.verticalGradient(listOf(pressedLensTop, pressedLensCenter, pressedLensBottom))
+    val restLensBrush = Brush.verticalGradient(listOf(lensTop, lensBottom))
     val dispersionAlpha = (0.58f * p).coerceIn(0f, 0.68f)
     val lensEdgeBrush = Brush.horizontalGradient(
       listOf(
@@ -443,11 +659,22 @@ class T3WorkspaceNavigationView(
         Color.Transparent,
       ),
     )
+    val capsuleRefractionTint = (if (dark) Color(0xFF181A20) else Color.White)
+      .copy(alpha = if (dark) 0.28f else 0.14f)
+      .toArgb()
+    val lensOpaqueBaseColor = if (dark) Color(0xFF0E1014).toArgb() else Color(0xFFFCFCFC).toArgb()
+    val opticsApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val agslActive = opticsApiSupported && activeScopeId.isNotEmpty() && GlassOpticsApi33.isAvailable()
 
     Box(
       modifier = Modifier
         .fillMaxSize()
         .padding(shadowInset)
+        .onGloballyPositioned { coords ->
+          val pos = coords.positionInWindow()
+          pillOriginInWindow[0] = pos.x
+          pillOriginInWindow[1] = pos.y
+        }
         .graphicsLayer { clip = false },
     ) {
       // Background capsule shell stays separate so the pressed lens can spill outside CircleShape.
@@ -475,19 +702,71 @@ class T3WorkspaceNavigationView(
               Color(0xFF0F172A).copy(alpha = 0.11f)
             },
           )
+          .drawBehind {
+            // Read strictly in draw phase so backdrop updates redraw without recomposing.
+            backdropTick.intValue
+            val drawn = if (opticsApiSupported && activeScopeId.isNotEmpty()) {
+              var ok = false
+              drawIntoCanvas { composeCanvas ->
+                val nativeCanvas = composeCanvas.nativeCanvas
+                if (nativeCanvas.isHardwareAccelerated) {
+                  val source = GlassScopeRegistry.resolveSource(hostView, activeScopeId)
+                  val cache = capsuleCache as? GlassOpticsApi33.SurfaceEffectCache
+                  if (source != null && cache != null && GlassOpticsApi33.isAvailable()) {
+                    val w = size.width.roundToInt()
+                    val h = size.height.roundToInt()
+                    if (cache.prepare(w, h, dark, density.density)) {
+                      val srcOrigin = source.windowOrigin()
+                      val offsetX = pillOriginInWindow[0] + pillShiftPx - srcOrigin[0].toFloat()
+                      val offsetY = pillOriginInWindow[1] - srcOrigin[1].toFloat()
+                      cache.recordAndDraw(nativeCanvas, w, h) { rec ->
+                        val scaleSave =
+                          if (abs(pillScaleX - 1f) > 0.001f || abs(pillScaleY - 1f) > 0.001f) {
+                            rec.save().also {
+                              rec.scale(
+                                1f / pillScaleX,
+                                1f / pillScaleY,
+                                size.width * 0.5f,
+                                size.height * 0.5f,
+                              )
+                            }
+                          } else {
+                            -1
+                          }
+                        ok = source.drawBackdropInto(rec, offsetX, offsetY)
+                        if (scaleSave != -1) {
+                          rec.restoreToCount(scaleSave)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              ok
+            } else {
+              false
+            }
+            if (!drawn) {
+              drawRoundRect(
+                brush = pillBrush,
+                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+              )
+            }
+          }
           .clip(CircleShape)
-          .background(pillBrush, CircleShape)
           .border(1.dp, borderColor, CircleShape),
       ) {
-        Box(
-          modifier = Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp)
-            .height(1.5.dp)
-            .alpha(if (dark) 0.45f else 0.8f)
-            .background(highlightBrush),
-        )
+        if (!agslActive) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .fillMaxWidth()
+              .padding(horizontal = 18.dp)
+              .height(1.5.dp)
+              .alpha(if (dark) 0.45f else 0.8f)
+              .background(highlightBrush),
+          )
+        }
       }
 
       BoxWithConstraints(
@@ -523,14 +802,19 @@ class T3WorkspaceNavigationView(
               isGestureActive = true
               hoverIndex = downSlot
               pendingSelection = null
+              jellyState.draggingNow = false
+              jellyState.smoothedVelocity = 0f
+              jellyState.idleSinceMoveSec = 0f
 
               if (!currentReduceMotion) {
                 pressJob = scope.launch {
                   pressProgress.animateTo(
                     1f,
-                    spring(dampingRatio = 0.72f, stiffness = 460f),
+                    spring(dampingRatio = 0.46f, stiffness = 340f),
                   )
                 }
+                stretchSpring.velocity -= 2.0f
+                ensureJellyPhysics()
               }
               if (downSlot != lensIndex.value.roundToInt()) {
                 lensJob = scope.launch {
@@ -559,6 +843,7 @@ class T3WorkspaceNavigationView(
                   val totalDx = change.position.x - down.position.x
                   if (!dragStarted && abs(totalDx) > touchSlop * 0.35f) {
                     dragStarted = true
+                    jellyState.draggingNow = true
                     lensJob?.cancel()
                     snapJob?.cancel()
                   }
@@ -580,22 +865,45 @@ class T3WorkspaceNavigationView(
                     lastX = change.position.x
                     lastUptimeMs = change.uptimeMillis
 
+                    val prevVelocity = jellyState.smoothedVelocity
                     val smoothedVelocity =
-                      (dragVelocity.value * 0.55f + rawVelocity * 0.45f).coerceIn(-1.5f, 1.5f)
+                      (prevVelocity * 0.55f + rawVelocity * 0.45f).coerceIn(-1.5f, 1.5f)
+                    val reversed = rawVelocity * prevVelocity < -0.05f
+                    jellyState.smoothedVelocity = smoothedVelocity
+                    jellyState.idleSinceMoveSec = 0f
+
                     snapJob?.cancel()
                     snapJob = scope.launch {
                       lensIndex.snapTo(clampedSlot)
                       edgeOverscroll.snapTo(rubberOver)
-                      if (!currentReduceMotion) {
-                        dragVelocity.snapTo(smoothedVelocity)
-                      }
                     }
 
                     val nextSlot = clampedSlot.roundToInt().coerceIn(0, count - 1)
-                    if (nextSlot != lastHover) {
+                    val crossedTab = nextSlot != lastHover
+                    if (crossedTab) {
                       lastHover = nextSlot
                       hoverIndex = nextSlot
                       view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+
+                    if (!currentReduceMotion) {
+                      val edgeCompression = (abs(rubberOver) / 0.35f).coerceIn(0f, 1f)
+                      if (abs(rubberOver) > 0.005f) {
+                        val wallSign = if (rubberOver > 0f) 1f else -1f
+                        stretchSpring.target = -0.22f * edgeCompression
+                        skewSpring.target = -wallSign * (0.06f * edgeCompression)
+                      } else {
+                        stretchSpring.target = (abs(smoothedVelocity) * 0.28f).coerceIn(0f, 0.34f)
+                        // Positive skewX lags the top edge left during rightward drags.
+                        skewSpring.target = (smoothedVelocity * 0.14f).coerceIn(-0.10f, 0.10f)
+                      }
+                      if (reversed) {
+                        stretchSpring.velocity -= 2.2f
+                      }
+                      if (crossedTab) {
+                        stretchSpring.velocity -= 1.6f
+                      }
+                      ensureJellyPhysics()
                     }
                   }
                 }
@@ -607,8 +915,12 @@ class T3WorkspaceNavigationView(
                   currentTabs.indexOf(currentSelectedTab).coerceAtLeast(0)
                 }
                 val targetTab = if (committed) currentTabs.getOrNull(targetIndex) else null
+                val releaseVelocity = jellyState.smoothedVelocity
                 isGestureActive = false
                 hoverIndex = null
+                jellyState.draggingNow = false
+                jellyState.smoothedVelocity = 0f
+                jellyState.idleSinceMoveSec = 0f
                 pressJob?.cancel()
                 lensJob?.cancel()
                 snapJob?.cancel()
@@ -617,35 +929,36 @@ class T3WorkspaceNavigationView(
                     if (targetTab != currentSelectedTab) currentSelectedTab to targetTab else null
                   onTabSelected(mapOf("tab" to targetTab))
                 }
-                scope.launch {
-                  if (currentReduceMotion) {
+                if (currentReduceMotion) {
+                  stopAndResetJelly()
+                  scope.launch {
                     lensIndex.snapTo(targetIndex.toFloat())
                     pressProgress.snapTo(0f)
-                    dragVelocity.snapTo(0f)
                     edgeOverscroll.snapTo(0f)
-                  } else {
+                  }
+                } else {
+                  stretchSpring.target = 0f
+                  skewSpring.target = 0f
+                  stretchSpring.velocity -= (1.5f + abs(releaseVelocity) * 1.4f).coerceAtMost(3.6f)
+                  skewSpring.velocity -= (releaseVelocity * 0.9f).coerceIn(-1.4f, 1.4f)
+                  ensureJellyPhysics()
+                  scope.launch {
                     launch {
                       lensIndex.animateTo(
                         targetIndex.toFloat(),
-                        spring(dampingRatio = 0.62f, stiffness = 380f),
+                        spring(dampingRatio = 0.50f, stiffness = 360f),
                       )
                     }
                     launch {
                       pressProgress.animateTo(
                         0f,
-                        spring(dampingRatio = 0.62f, stiffness = 420f),
-                      )
-                    }
-                    launch {
-                      dragVelocity.animateTo(
-                        0f,
-                        spring(dampingRatio = 0.68f, stiffness = 400f),
+                        spring(dampingRatio = 0.56f, stiffness = 360f),
                       )
                     }
                     launch {
                       edgeOverscroll.animateTo(
                         0f,
-                        spring(dampingRatio = 0.62f, stiffness = 380f),
+                        spring(dampingRatio = 0.56f, stiffness = 360f),
                       )
                     }
                   }
@@ -660,11 +973,23 @@ class T3WorkspaceNavigationView(
         val pillHeightDp = slotHeightDp + innerPadding.value * 2f
         val targetPressedScaleY =
           ((pillHeightDp + 14f) / slotHeightDp.coerceAtLeast(1f)).coerceIn(1.28f, 1.60f)
-        val lensScaleX = 1f + (0.18f * p) + (0.14f * speed) - (0.04f * abs(overscroll))
-        val lensScaleY =
-          1f + ((targetPressedScaleY - 1f) * p) - (0.07f * speed) + (0.02f * abs(overscroll))
+        val baseSx = 1f + 0.18f * p
+        val baseSy = 1f + (targetPressedScaleY - 1f) * p
+        val baseArea = baseSx * baseSy
+        val minSxForArea = maxOf(0.86f, baseArea / 1.88f)
+        val maxSxForArea = minOf(1.64f, baseArea / 0.92f)
+        val lensScaleX = (baseSx + stretch).coerceIn(minSxForArea, maxOf(minSxForArea, maxSxForArea))
+        val lensScaleY = baseArea / lensScaleX
         val slotWidthPx = with(density) { slotWidth.toPx() }
+        val slotHeightPx = with(density) { maxHeight.toPx() }
+        val rowWidthPx = slotWidthPx * count
+        val pillWidthPx = rowWidthPx + innerPaddingPx * 2f
+        val pillHeightPx = slotHeightPx + innerPaddingPx * 2f
         val lensEdgeWidth = (0.5f + 0.9f * p).dp
+        val isDropletActive = p > 0.01f || abs(stretch) > 0.008f || abs(skew) > 0.003f
+        val restPillAlpha = if (reduceMotion) 1f else (1f - (opticalMorph / 0.16f)).coerceIn(0f, 1f)
+        val useNativeLens =
+          opticsApiSupported && activeScopeId.isNotEmpty() && isDropletActive && !reduceMotion
 
         // Light-mode droplets clip shadow layers outside their contour so translucent centers stay clear.
         val lensShadowModifier = if (dark) {
@@ -728,39 +1053,76 @@ class T3WorkspaceNavigationView(
           }
         }
 
-        Box(
-          modifier = Modifier
-            .offset { IntOffset((lensPosition * slotWidthPx).roundToInt(), 0) }
-            .width(slotWidth)
-            .fillMaxHeight()
-            .graphicsLayer {
-              clip = false
-              translationX = pillShiftPx * 0.3f
-              scaleX = lensScaleX
-              scaleY = lensScaleY
-              transformOrigin = TransformOrigin.Center
-            }
-            .then(lensShadowModifier)
-            .background(lensBrush, CircleShape)
-            .border(lensEdgeWidth, lensEdgeBrush, CircleShape),
-        ) {
+        // Neutral translucent indicator while resting (matches 1000043270.jpg).
+        if (restPillAlpha > 0.001f) {
           Box(
             modifier = Modifier
-              .align(Alignment.TopCenter)
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 1.dp)
-              .height((1.2f + 0.6f * p).dp)
-              .background(lensTopArcBrush, CircleShape),
+              .offset { IntOffset((lensPosition * slotWidthPx).roundToInt(), 0) }
+              .width(slotWidth)
+              .fillMaxHeight()
+              .graphicsLayer {
+                clip = false
+                alpha = restPillAlpha
+                translationX = pillShiftPx * 0.3f
+              }
+              .background(restLensBrush, CircleShape)
+              .border(0.75.dp, lensBorder, CircleShape),
           )
+        }
+
+        // Fallback translucent droplet beneath icons when AGSL refraction isn't active.
+        if (isDropletActive && !useNativeLens) {
           Box(
             modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .fillMaxWidth()
-              .padding(horizontal = 16.dp, vertical = 1.dp)
-              .height((0.8f + 0.4f * p).dp)
-              .alpha(0.35f + 0.55f * p)
-              .background(lensBottomArcBrush, CircleShape),
-          )
+              .offset { IntOffset((lensPosition * slotWidthPx).roundToInt(), 0) }
+              .width(slotWidth)
+              .fillMaxHeight()
+              .graphicsLayer {
+                clip = false
+                translationX = pillShiftPx * 0.3f
+                scaleX = lensScaleX
+                scaleY = lensScaleY
+                transformOrigin = TransformOrigin.Center
+              }
+              .drawWithContent {
+                if (abs(skew) > 0.0005f) {
+                  drawIntoCanvas { composeCanvas ->
+                    val nativeCanvas = composeCanvas.nativeCanvas
+                    val save = nativeCanvas.save()
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    nativeCanvas.translate(cx, cy)
+                    nativeCanvas.skew(skew, 0f)
+                    nativeCanvas.translate(-cx, -cy)
+                    drawContent()
+                    nativeCanvas.restoreToCount(save)
+                  }
+                } else {
+                  drawContent()
+                }
+              }
+              .then(lensShadowModifier)
+              .background(lensBrush, CircleShape)
+              .border(lensEdgeWidth, lensEdgeBrush, CircleShape),
+          ) {
+            Box(
+              modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 1.dp)
+                .height((1.2f + 0.6f * p).dp)
+                .background(lensTopArcBrush, CircleShape),
+            )
+            Box(
+              modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 1.dp)
+                .height((0.8f + 0.4f * p).dp)
+                .alpha(0.35f + 0.55f * p)
+                .background(lensBottomArcBrush, CircleShape),
+            )
+          }
         }
 
         Row(
@@ -769,6 +1131,16 @@ class T3WorkspaceNavigationView(
             .graphicsLayer {
               clip = false
               translationX = pillShiftPx
+            }
+            .drawWithContent {
+              if (useNativeLens) {
+                tabRowLayer.record {
+                  this@drawWithContent.drawContent()
+                }
+                drawLayer(tabRowLayer)
+              } else {
+                drawContent()
+              }
             }
             .selectableGroup(),
           verticalAlignment = Alignment.CenterVertically,
@@ -833,6 +1205,143 @@ class T3WorkspaceNavigationView(
               )
             }
           }
+        }
+
+        // Real refracting droplet replaces the pixels underneath with premultiplied alpha = 1.0
+        // (page + capsule tint + captured Tab Row), eliminating double-icon ghosting.
+        if (useNativeLens) {
+          val dropletAlpha = (opticalMorph / 0.10f).coerceIn(0f, 1f)
+          val bufW = (slotWidthPx * 1.18f).roundToInt().coerceAtLeast(1)
+          val bufH = (slotHeightPx * targetPressedScaleY).roundToInt().coerceAtLeast(1)
+          Box(
+            modifier = Modifier
+              .offset { IntOffset((lensPosition * slotWidthPx).roundToInt(), 0) }
+              .width(slotWidth)
+              .fillMaxHeight()
+              .graphicsLayer {
+                clip = false
+                translationX = pillShiftPx * 0.3f
+                scaleX = lensScaleX
+                scaleY = lensScaleY
+                transformOrigin = TransformOrigin.Center
+              }
+              .then(lensShadowModifier)
+              .drawBehind {
+                backdropTick.intValue
+                var refracted = false
+                drawIntoCanvas { composeCanvas ->
+                  val nativeCanvas = composeCanvas.nativeCanvas
+                  if (nativeCanvas.isHardwareAccelerated) {
+                    val source = GlassScopeRegistry.resolveSource(hostView, activeScopeId)
+                    val cache = lensCache as? GlassOpticsApi33.LensEffectCache
+                    if (source != null && cache != null && GlassOpticsApi33.isAvailable()) {
+                      if (cache.prepare(bufW, bufH, dark, density.density, opticalMorph)) {
+                        val dropletW = slotWidthPx * lensScaleX
+                        val dropletH = slotHeightPx * lensScaleY
+                        val centerInWindowX =
+                          pillOriginInWindow[0] +
+                            innerPaddingPx +
+                            (lensPosition + 0.5f) * slotWidthPx +
+                            pillShiftPx * 0.3f
+                        val centerInWindowY =
+                          pillOriginInWindow[1] + innerPaddingPx + 0.5f * slotHeightPx
+                        val dropletLeftInWindow = centerInWindowX - dropletW * 0.5f
+                        val dropletTopInWindow = centerInWindowY - dropletH * 0.5f
+                        val srcOrigin = source.windowOrigin()
+                        val sx = bufW.toFloat() / dropletW.coerceAtLeast(1f)
+                        val sy = bufH.toFloat() / dropletH.coerceAtLeast(1f)
+
+                        val canvasSave = nativeCanvas.save()
+                        val layerSave = if (dropletAlpha < 0.999f) {
+                          nativeCanvas.saveLayerAlpha(
+                            0f,
+                            0f,
+                            size.width,
+                            size.height,
+                            (dropletAlpha * 255f).roundToInt().coerceIn(0, 255),
+                          )
+                        } else {
+                          -1
+                        }
+                        nativeCanvas.scale(size.width / bufW.toFloat(), size.height / bufH.toFloat())
+                        cache.recordAndDraw(
+                          canvas = nativeCanvas,
+                          bufferWidth = bufW,
+                          bufferHeight = bufH,
+                          clearColor = lensOpaqueBaseColor,
+                          skewX = skew,
+                        ) { rec ->
+                          val contentSave = rec.save()
+                          rec.scale(sx, sy)
+                          // 1. Live underlying page content at 1:1 true screen scale.
+                          source.drawBackdropInto(
+                            rec,
+                            dropletLeftInWindow - srcOrigin[0].toFloat(),
+                            dropletTopInWindow - srcOrigin[1].toFloat(),
+                          )
+                          // 2. Translucent capsule glass shell tint where it crosses the droplet.
+                          val scaledPillW = pillWidthPx * pillScaleX
+                          val scaledPillH = pillHeightPx * pillScaleY
+                          val pillCenterX =
+                            pillOriginInWindow[0] + pillWidthPx * 0.5f + pillShiftPx
+                          val pillCenterY = pillOriginInWindow[1] + pillHeightPx * 0.5f
+                          capsuleRect.set(
+                            pillCenterX - scaledPillW * 0.5f - dropletLeftInWindow,
+                            pillCenterY - scaledPillH * 0.5f - dropletTopInWindow,
+                            pillCenterX + scaledPillW * 0.5f - dropletLeftInWindow,
+                            pillCenterY + scaledPillH * 0.5f - dropletTopInWindow,
+                          )
+                          lensClipPath.reset()
+                          lensClipPath.addRoundRect(
+                            capsuleRect,
+                            scaledPillH * 0.5f,
+                            scaledPillH * 0.5f,
+                            AndroidPath.Direction.CW,
+                          )
+                          capsulePaint.style = Paint.Style.FILL
+                          capsulePaint.color = capsuleRefractionTint
+                          rec.drawPath(lensClipPath, capsulePaint)
+                          // 3. Captured real Tab Row (icons + labels) shifted into droplet coords.
+                          val rowSave = rec.save()
+                          rec.translate(
+                            pillOriginInWindow[0] + innerPaddingPx + pillShiftPx - dropletLeftInWindow,
+                            pillOriginInWindow[1] + innerPaddingPx - dropletTopInWindow,
+                          )
+                          lensDrawScope.draw(
+                            density = density,
+                            layoutDirection = layoutDirection,
+                            canvas = ComposeCanvas(rec),
+                            size = Size(rowWidthPx, slotHeightPx),
+                          ) {
+                            drawLayer(tabRowLayer)
+                          }
+                          rec.restoreToCount(rowSave)
+                          rec.restoreToCount(contentSave)
+                        }
+                        if (layerSave != -1) {
+                          nativeCanvas.restoreToCount(layerSave)
+                        }
+                        nativeCanvas.restoreToCount(canvasSave)
+                        refracted = true
+                      }
+                    }
+                  }
+                }
+                if (!refracted) {
+                  drawRoundRect(
+                    brush = lensBrush,
+                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                  )
+                  drawRoundRect(
+                    brush = lensEdgeBrush,
+                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                      width = lensEdgeWidth.toPx(),
+                    ),
+                  )
+                }
+              },
+          )
         }
       }
     }
@@ -1038,6 +1547,314 @@ class T3WorkspaceNavigationView(
       val absVal = abs(overscroll)
       val clamped = (1f - 1f / (absVal * 0.55f / limit + 1f)) * limit
       return if (overscroll > 0f) clamped else -clamped
+    }
+  }
+}
+
+private class JellySpring1D(var value: Float = 0f) {
+  var velocity = 0f
+  var target = 0f
+
+  fun step(dtSec: Float, stiffness: Float, dampingRatio: Float, epsilon: Float): Boolean {
+    val omega = sqrt(stiffness)
+    val accel = -stiffness * (value - target) - 2f * dampingRatio * omega * velocity
+    velocity += accel * dtSec
+    value += velocity * dtSec
+    if (abs(value - target) < epsilon && abs(velocity) < epsilon * 5f) {
+      value = target
+      velocity = 0f
+      return false
+    }
+    return true
+  }
+
+  fun reset() {
+    value = 0f
+    velocity = 0f
+    target = 0f
+  }
+}
+
+/**
+ * Transparent circular compose button backdrop using the shared GlassSource RenderNode and AGSL
+ * OrbEffect on API 33+, falling back to a translucent glass gradient below API 33 or without a source.
+ */
+class T3GlassOrbView(
+  context: Context,
+  appContext: AppContext,
+) : ExpoView(context, appContext) {
+  override val shouldUseAndroidLayout = true
+
+  private var registeredToken: IBinder? = null
+  private var registeredScopeId: String = ""
+  private val windowCoords = IntArray(2)
+  private val preDrawLoc = IntArray(2)
+  private val scaleOut = FloatArray(2)
+  private var lastDrawnScaleX = 1f
+  private var lastDrawnScaleY = 1f
+  private var lastDrawnWinX = Int.MIN_VALUE
+  private var lastDrawnWinY = Int.MIN_VALUE
+  private var observedTree: java.lang.ref.WeakReference<android.view.ViewTreeObserver>? = null
+  private val preDrawListener = android.view.ViewTreeObserver.OnPreDrawListener {
+    if (width <= 0 || height <= 0 || !isShown) return@OnPreDrawListener true
+    val source =
+      if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        scopeId.isNotEmpty() &&
+        GlassOpticsApi33.isAvailable()
+      ) {
+        GlassScopeRegistry.resolveSource(this, scopeId)
+      } else {
+        null
+      }
+    if (source == null) return@OnPreDrawListener true
+    readAncestorScale(source, scaleOut)
+    getLocationInWindow(preDrawLoc)
+    if (
+      abs(scaleOut[0] - lastDrawnScaleX) > 0.0005f ||
+      abs(scaleOut[1] - lastDrawnScaleY) > 0.0005f ||
+      preDrawLoc[0] != lastDrawnWinX ||
+      preDrawLoc[1] != lastDrawnWinY
+    ) {
+      invalidate()
+    }
+    true
+  }
+  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+  private var lastGradientKey = 0L
+  private val orbCache: Any? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      GlassOpticsApi33.createOrbCache()
+    } else {
+      null
+    }
+
+  var scopeId: String = ""
+    set(value) {
+      if (field == value) return
+      field = value
+      syncRegistration()
+      invalidate()
+    }
+
+  var dark: Boolean = false
+    set(value) {
+      if (field == value) return
+      field = value
+      lastGradientKey = 0L
+      invalidate()
+    }
+
+  var barTop: Int = 0
+    set(value) {
+      if (field == value) return
+      field = value
+      lastGradientKey = 0L
+      invalidate()
+    }
+
+  var barMid: Int = 0
+    set(value) {
+      if (field == value) return
+      field = value
+      lastGradientKey = 0L
+      invalidate()
+    }
+
+  var barBottom: Int = 0
+    set(value) {
+      if (field == value) return
+      field = value
+      lastGradientKey = 0L
+      invalidate()
+    }
+
+  var borderColor: Int = 0
+    set(value) {
+      if (field == value) return
+      field = value
+      invalidate()
+    }
+
+  var ringColor: Int = 0
+    set(value) {
+      if (field == value) return
+      field = value
+      invalidate()
+    }
+
+  init {
+    setWillNotDraw(false)
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    attachPreDrawListener()
+    syncRegistration()
+  }
+
+  override fun onDetachedFromWindow() {
+    detachPreDrawListener()
+    unregisterCurrent()
+    lastDrawnWinX = Int.MIN_VALUE
+    lastDrawnWinY = Int.MIN_VALUE
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      (orbCache as? GlassOpticsApi33.SurfaceEffectCache)?.discard()
+    }
+    super.onDetachedFromWindow()
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    lastGradientKey = 0L
+  }
+
+  override fun onDraw(canvas: AndroidCanvas) {
+    val w = width
+    val h = height
+    if (w <= 0 || h <= 0) return
+    val cx = w * 0.5f
+    val cy = h * 0.5f
+    val radius = minOf(w, h) * 0.5f
+    val density = resources.displayMetrics.density
+
+    var refracted = false
+    var recordedSnapshot = false
+    var resolvedSource: android.view.View? = null
+    if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      canvas.isHardwareAccelerated &&
+      scopeId.isNotEmpty() &&
+      GlassOpticsApi33.isAvailable()
+    ) {
+      val source = GlassScopeRegistry.resolveSource(this, scopeId)
+      resolvedSource = source
+      val cache = orbCache as? GlassOpticsApi33.SurfaceEffectCache
+      if (source != null && cache != null && cache.prepare(w, h, dark, density)) {
+        getLocationInWindow(windowCoords)
+        val srcOrigin = source.windowOrigin()
+        readAncestorScale(source, scaleOut)
+        val totalScaleX = scaleOut[0]
+        val totalScaleY = scaleOut[1]
+        val centerWinX = windowCoords[0] + cx * totalScaleX
+        val centerWinY = windowCoords[1] + cy * totalScaleY
+        val unscaledOriginX = centerWinX - cx
+        val unscaledOriginY = centerWinY - cy
+        val offsetX = unscaledOriginX - srcOrigin[0].toFloat()
+        val offsetY = unscaledOriginY - srcOrigin[1].toFloat()
+        val needsScale = abs(totalScaleX - 1f) > 0.001f || abs(totalScaleY - 1f) > 0.001f
+        cache.recordAndDraw(canvas, w, h) { rec ->
+          val scaleSave = if (needsScale) {
+            rec.save().also {
+              rec.scale(1f / totalScaleX, 1f / totalScaleY, cx, cy)
+            }
+          } else {
+            -1
+          }
+          refracted = source.drawBackdropInto(rec, offsetX, offsetY)
+          if (scaleSave != -1) {
+            rec.restoreToCount(scaleSave)
+          }
+        }
+        lastDrawnScaleX = totalScaleX
+        lastDrawnScaleY = totalScaleY
+        lastDrawnWinX = windowCoords[0]
+        lastDrawnWinY = windowCoords[1]
+        recordedSnapshot = true
+      }
+    }
+
+    if (!refracted) {
+      if (!recordedSnapshot) {
+        getLocationInWindow(windowCoords)
+        readAncestorScale(resolvedSource, scaleOut)
+        lastDrawnScaleX = scaleOut[0]
+        lastDrawnScaleY = scaleOut[1]
+        lastDrawnWinX = windowCoords[0]
+        lastDrawnWinY = windowCoords[1]
+      }
+      val key = (w.toLong() shl 32) xor (h.toLong() and 0xffffffffL)
+      if (lastGradientKey != key || fillPaint.shader == null) {
+        lastGradientKey = key
+        val top = if (barTop != 0) barTop else if (dark) 0x70272A31 else 0x66FFFFFF
+        val mid = if (barMid != 0) barMid else if (dark) 0x61181A20 else 0x4DFFFFFF
+        val bot = if (barBottom != 0) barBottom else if (dark) 0x701E2128 else 0x5CFFFFFF
+        fillPaint.shader = android.graphics.LinearGradient(
+          0f,
+          0f,
+          0f,
+          h.toFloat(),
+          intArrayOf(top, mid, bot),
+          floatArrayOf(0f, 0.54f, 1f),
+          android.graphics.Shader.TileMode.CLAMP,
+        )
+      }
+      canvas.drawCircle(cx, cy, radius, fillPaint)
+    }
+
+    if (ringColor != 0) {
+      val ringStroke = (0.75f * density).coerceAtLeast(1f)
+      strokePaint.strokeWidth = ringStroke
+      strokePaint.color = ringColor
+      canvas.drawCircle(cx, cy, (radius - ringStroke * 0.5f).coerceAtLeast(0f), strokePaint)
+    }
+    if (borderColor != 0) {
+      val borderStroke = (1f * density).coerceAtLeast(1f)
+      strokePaint.strokeWidth = borderStroke
+      strokePaint.color = borderColor
+      canvas.drawCircle(cx, cy, (radius - borderStroke).coerceAtLeast(0f), strokePaint)
+    }
+  }
+
+  private fun readAncestorScale(source: android.view.View?, out: FloatArray) {
+    var totalScaleX = 1f
+    var totalScaleY = 1f
+    var current: android.view.View? = this
+    while (current != null && current !== source) {
+      totalScaleX *= current.scaleX
+      totalScaleY *= current.scaleY
+      current = current.parent as? android.view.View
+    }
+    out[0] = totalScaleX.coerceAtLeast(0.01f)
+    out[1] = totalScaleY.coerceAtLeast(0.01f)
+  }
+
+  private fun attachPreDrawListener() {
+    detachPreDrawListener()
+    val observer = viewTreeObserver
+    if (observer.isAlive) {
+      observer.addOnPreDrawListener(preDrawListener)
+      observedTree = java.lang.ref.WeakReference(observer)
+    }
+  }
+
+  private fun detachPreDrawListener() {
+    val observer = observedTree?.get()
+    observedTree = null
+    if (observer != null && observer.isAlive) {
+      observer.removeOnPreDrawListener(preDrawListener)
+    }
+  }
+
+  private fun syncRegistration() {
+    val token = if (isAttachedToWindow && scopeId.isNotEmpty()) windowToken else null
+    if (token === registeredToken && scopeId == registeredScopeId) return
+    unregisterCurrent()
+    if (token != null && scopeId.isNotEmpty()) {
+      registeredToken = token
+      registeredScopeId = scopeId
+      GlassScopeRegistry.registerConsumer(token, scopeId, this)
+    }
+  }
+
+  private fun unregisterCurrent() {
+    val token = registeredToken
+    val oldScope = registeredScopeId
+    registeredToken = null
+    registeredScopeId = ""
+    if (token != null && oldScope.isNotEmpty()) {
+      GlassScopeRegistry.unregisterConsumer(token, oldScope, this)
     }
   }
 }

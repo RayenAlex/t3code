@@ -150,14 +150,18 @@ function WorkspaceRoot() {
               <WorkspaceTabPanes
                 tabs={TABS}
                 selected={tab}
-                renderTab={(tab) => (
+                renderTab={(paneTab) => (
                   <WorkspaceTabsContext value={paneContext}>
                     <AndroidHomeFabLayout
                       disabled={layout.usesSplitView}
-                      reserveSafeAreaBottom={!workspaceUsesColumns(tab)}
+                      reserveSafeAreaBottom={!workspaceUsesColumns(paneTab)}
+                      glassScopeId={`workspace-root:${paneTab}`}
+                      glassScopeActive={
+                        paneTab === tab && !layout.usesSplitView && floatingTabsEnabled
+                      }
                       onStartNewTask={startNewTask}
                     >
-                      {renderPane(tab)}
+                      {renderPane(paneTab)}
                     </AndroidHomeFabLayout>
                   </WorkspaceTabsContext>
                 )}
@@ -166,7 +170,11 @@ function WorkspaceRoot() {
           </WorkspaceAppBarScope>
         )}
         {layout.usesSplitView ? null : floatingTabsEnabled ? (
-          <FloatingWorkspaceTabs fillWidth onNewThread={startNewTask} />
+          <FloatingWorkspaceTabs
+            fillWidth
+            glassScopeId={`workspace-root:${tab}`}
+            onNewThread={startNewTask}
+          />
         ) : (
           <AndroidWorkspaceNavigation onNewThread={startNewTask} />
         )}

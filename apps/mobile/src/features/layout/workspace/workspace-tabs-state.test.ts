@@ -247,6 +247,9 @@ vi.mock("./ListSearchToolbar.android", () => ({ ListSearchToolbar: () => null })
 vi.mock("./AndroidWorkspaceNavigation", () => ({
   AndroidWorkspaceNavigation: () => null,
   FloatingWorkspaceTabs: () => null,
+  GlassOrb: () => null,
+  GlassSource: ({ children }: { children?: ReactNode }) => children ?? null,
+  nativeGlassColor: () => 0,
 }));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("../../../components/ui/Pane", () => ({ usePaneRole: () => "screen" }));
