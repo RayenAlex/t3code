@@ -65,6 +65,11 @@ export const computeRedesignRequired = (
   maxStalledRounds: number | null | undefined,
 ): boolean => stalledBlockingFindings(findings, maxStalledRounds).length > 0;
 
+export const effectiveReviewVerdict = (
+  snapshot: Pick<ModelPartnerAcceptanceSnapshot, "reviewVerdict" | "calibratedReviewVerdict">,
+): ModelPartnerAcceptanceSnapshot["reviewVerdict"] =>
+  snapshot.calibratedReviewVerdict ?? snapshot.reviewVerdict;
+
 /** A pass needs evidence of the level the item asks for; none or L0 never passes. */
 export function applyEvidenceGate(
   item: ModelPartnerAcceptanceItem,
@@ -182,14 +187,62 @@ export function parseFinding(reported: ReportedFinding): ParsedFindingResult {
       message: "Resolving a finding requires non-empty `reproduction` verification evidence.",
     };
   }
+  const riskTier = reported.riskTier;
+  const isResolved = relation === "resolved";
+  if (isResolved) {
+    const finding: ModelPartnerFindingItem = {
+      ...(findingId === undefined ? {} : { findingId }),
+      summary,
+      severity: reported.severity,
+      dimension: reported.dimension,
+      status: "resolved",
+      relation,
+      ...(reproduction === undefined ? {} : { reproduction }),
+      ...(riskTier === undefined ? {} : { riskTier }),
+    };
+    return isFindingItem(finding)
+      ? {
+          ok: true,
+          finding,
+          summaryShortened: summary !== trimmedSummary,
+          reproductionShortened: rawRepro !== "" && clippedRepro !== rawRepro,
+        }
+      : { ok: false, message: "Each finding needs valid fields within length limits." };
+  }
+  if (riskTier === "high_cost" && reproduction === undefined) {
+    return {
+      ok: false,
+      message:
+        "High-cost findings require a concrete `reproduction` counterexample (trigger, actual vs expected). If it cannot be reproduced, mark the related acceptance item `unverified` instead.",
+    };
+  }
+  let severity = reported.severity;
+  let reportedSeverity: ModelPartnerFindingItem["reportedSeverity"];
+  let calibrationReason: ModelPartnerFindingItem["calibrationReason"];
+  if (riskTier === "high_cost") {
+    severity = "blocking";
+    if (reported.severity === "non_blocking") {
+      reportedSeverity = "non_blocking";
+      calibrationReason = "high_cost_repro";
+    }
+  } else if (riskTier === "low_cost") {
+    severity = "non_blocking";
+    if (reported.severity === "blocking") {
+      reportedSeverity = "blocking";
+      calibrationReason = "low_cost_advisory";
+    }
+  }
   const finding: ModelPartnerFindingItem = {
     ...(findingId === undefined ? {} : { findingId }),
     summary,
-    severity: reported.severity,
+    severity,
     dimension: reported.dimension,
-    status: relation === "resolved" ? "resolved" : "open",
+    status: "open",
     ...(relation === undefined ? {} : { relation }),
     ...(reproduction === undefined ? {} : { reproduction }),
+    ...(riskTier === undefined ? {} : { riskTier }),
+    ...(reportedSeverity === undefined ? {} : { reportedSeverity }),
+    ...(calibrationReason === undefined ? {} : { calibrationReason }),
   };
   return isFindingItem(finding)
     ? {
@@ -223,15 +276,17 @@ const combineDuplicateFinding = (
     };
   }
   const findingId = prior.findingId ?? next.findingId;
-  const base = prior.severity === "blocking" || next.severity !== "blocking" ? prior : next;
-  const reproduction =
-    base.reproduction ?? (base === prior ? next.reproduction : prior.reproduction);
+  const rank = (finding: ModelPartnerFindingItem): number =>
+    (finding.severity === "blocking" ? 8 : 0) +
+    (finding.riskTier === "high_cost" && finding.reproduction !== undefined ? 4 : 0) +
+    (finding.riskTier === "high_cost" ? 2 : 0) +
+    (finding.reproduction !== undefined ? 1 : 0);
+  const base = rank(next) > rank(prior) ? next : prior;
   return {
     ok: true,
     finding: {
       ...base,
       ...(findingId === undefined ? {} : { findingId }),
-      ...(reproduction === undefined ? {} : { reproduction }),
     },
   };
 };
@@ -363,13 +418,13 @@ export function mergeFindings(input: {
 
     if (finding.findingId !== undefined) {
       const priorById = byFindingId.get(finding.findingId);
-      if (priorById !== undefined && priorById.groupKey !== groupKey) {
+      if (priorById !== undefined) {
         return {
           ok: false,
           message:
             isResolvedReport(priorById.finding) !== isResolvedReport(finding)
               ? `Conflicting resolved and open reports for finding ${finding.findingId}.`
-              : `Duplicate findingId "${finding.findingId}" targets multiple findings in the same report.`,
+              : `Duplicate findingId "${finding.findingId}" in the same report.`,
         };
       }
     }
@@ -416,6 +471,7 @@ export function mergeFindings(input: {
         prev.severity === "blocking" || incoming.severity === "blocking"
           ? "blocking"
           : "non_blocking";
+      const riskTier = incoming.riskTier ?? prev.riskTier;
       return {
         ...(findingId === undefined ? {} : { findingId }),
         summary: incoming.summary,
@@ -425,6 +481,7 @@ export function mergeFindings(input: {
         relation: "resolved",
         ...(incoming.reproduction === undefined ? {} : { reproduction: incoming.reproduction }),
         stalledRounds: 0,
+        ...(riskTier === undefined ? {} : { riskTier }),
       };
     }
 
@@ -437,21 +494,86 @@ export function mergeFindings(input: {
         status: "open",
         relation: "regression",
         ...(incoming.reproduction === undefined ? {} : { reproduction: incoming.reproduction }),
+        ...(incoming.riskTier === undefined ? {} : { riskTier: incoming.riskTier }),
+        ...(incoming.reportedSeverity === undefined
+          ? {}
+          : { reportedSeverity: incoming.reportedSeverity }),
+        ...(incoming.calibrationReason === undefined
+          ? {}
+          : { calibrationReason: incoming.calibrationReason }),
         stalledRounds: 0,
       };
     }
 
-    let severity = incoming.severity;
-    if (prev.severity === "blocking" && incoming.severity === "non_blocking") {
-      severity = "blocking";
-      input.notes.push(
-        `Blocking finding ${findingLabel(prev)} kept as blocking until explicitly resolved.`,
-      );
-    }
-    const stalledRounds =
-      prev.severity === "blocking" && input.canIncrementStalled
+    if (prev.severity === "blocking") {
+      const riskTier =
+        incoming.riskTier === "high_cost"
+          ? "high_cost"
+          : (prev.riskTier ?? (incoming.riskTier === "standard" ? "standard" : undefined));
+      const rejectsDowngrade =
+        incoming.severity === "non_blocking" ||
+        incoming.riskTier === "low_cost" ||
+        (prev.riskTier === "high_cost" && incoming.riskTier !== "high_cost");
+      const reproduction = rejectsDowngrade
+        ? (prev.reproduction ?? incoming.reproduction)
+        : (incoming.reproduction ?? prev.reproduction);
+      const reportedSeverity =
+        incoming.severity === "non_blocking"
+          ? (incoming.reportedSeverity ?? incoming.severity)
+          : incoming.reportedSeverity;
+      const calibrationReason =
+        incoming.severity === "non_blocking" ? "prior_blocker" : incoming.calibrationReason;
+      if (incoming.severity === "non_blocking") {
+        input.notes.push(
+          `Blocking finding ${findingLabel(prev)} kept as blocking until explicitly resolved; reported severity/riskTier cannot clear a prior blocker without relation "resolved".`,
+        );
+      }
+      const stalledRounds = input.canIncrementStalled
         ? (prev.stalledRounds ?? 0) + 1
         : prev.stalledRounds;
+      return {
+        ...(findingId === undefined ? {} : { findingId }),
+        summary: incoming.summary,
+        severity: "blocking",
+        dimension: incoming.dimension,
+        status: "open",
+        relation: incoming.relation ?? "persists",
+        ...(reproduction === undefined ? {} : { reproduction }),
+        ...(stalledRounds === undefined ? {} : { stalledRounds }),
+        ...(riskTier === undefined ? {} : { riskTier }),
+        ...(reportedSeverity === undefined ? {} : { reportedSeverity }),
+        ...(calibrationReason === undefined ? {} : { calibrationReason }),
+      };
+    }
+
+    const blocksLowCostUpgrade =
+      prev.riskTier === "low_cost" &&
+      incoming.severity === "blocking" &&
+      (incoming.riskTier === undefined || incoming.reproduction === undefined);
+    const retainsLowCostOnNonBlocking =
+      prev.riskTier === "low_cost" && !blocksLowCostUpgrade && incoming.severity === "non_blocking";
+    if (blocksLowCostUpgrade) {
+      input.notes.push(
+        `Prior low_cost finding ${findingLabel(prev)} kept non_blocking; upgrading to blocking requires explicit riskTier "high_cost" or "standard" and a reproduction counterexample.`,
+      );
+    } else if (
+      retainsLowCostOnNonBlocking &&
+      incoming.riskTier !== undefined &&
+      incoming.riskTier !== "low_cost"
+    ) {
+      input.notes.push(
+        `Prior low_cost finding ${findingLabel(prev)} retains riskTier "low_cost" until resolved or explicitly upgraded to blocking with a new reproduction counterexample.`,
+      );
+    }
+    const severity = blocksLowCostUpgrade ? "non_blocking" : incoming.severity;
+    const riskTier =
+      blocksLowCostUpgrade || retainsLowCostOnNonBlocking
+        ? "low_cost"
+        : (incoming.riskTier ?? prev.riskTier);
+    const reportedSeverity = blocksLowCostUpgrade ? "blocking" : incoming.reportedSeverity;
+    const calibrationReason = blocksLowCostUpgrade
+      ? "low_cost_advisory"
+      : incoming.calibrationReason;
     const reproduction = incoming.reproduction ?? prev.reproduction;
     return {
       ...(findingId === undefined ? {} : { findingId }),
@@ -461,7 +583,10 @@ export function mergeFindings(input: {
       status: "open",
       relation: incoming.relation ?? "persists",
       ...(reproduction === undefined ? {} : { reproduction }),
-      ...(stalledRounds === undefined ? {} : { stalledRounds }),
+      ...(prev.stalledRounds === undefined ? {} : { stalledRounds: prev.stalledRounds }),
+      ...(riskTier === undefined ? {} : { riskTier }),
+      ...(reportedSeverity === undefined ? {} : { reportedSeverity }),
+      ...(calibrationReason === undefined ? {} : { calibrationReason }),
     };
   });
 
@@ -545,6 +670,7 @@ export function readPrototypeReview(
 export function computeIndependentReviewPassed(input: {
   readonly reviewer: ModelPartnerRoleTarget | null;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
+  readonly calibratedReviewVerdict?: ModelPartnerAcceptanceSnapshot["calibratedReviewVerdict"];
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly items: ReadonlyArray<ModelPartnerAcceptanceItem>;
   readonly prototypeReview?: ModelPartnerPrototypeReview | undefined;
@@ -558,10 +684,11 @@ export function computeIndependentReviewPassed(input: {
       !prototype.mismatches.some((mismatch) => mismatch.blocking));
   const redesignRequired =
     input.redesignRequired ?? computeRedesignRequired(input.findings, input.maxStalledRounds);
+  const effectiveVerdict = input.calibratedReviewVerdict ?? input.reviewVerdict;
   return (
     !redesignRequired &&
     input.reviewer?.kind === "model" &&
-    input.reviewVerdict === "pass" &&
+    effectiveVerdict === "pass" &&
     !input.findings.some(
       (finding) => finding.severity === "blocking" && finding.status === "open",
     ) &&
@@ -576,6 +703,7 @@ export function buildSnapshot(input: {
   readonly items: ReadonlyArray<ModelPartnerAcceptanceItem>;
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
+  readonly calibratedReviewVerdict?: ModelPartnerAcceptanceSnapshot["calibratedReviewVerdict"];
   readonly reviewTaskId?: NodeId | undefined;
   readonly maxStalledRounds?: number | null | undefined;
   readonly redesignRequired?: boolean | undefined;
@@ -593,6 +721,9 @@ export function buildSnapshot(input: {
     independentReviewPassed: computeIndependentReviewPassed({
       reviewer: input.reviewer,
       reviewVerdict: input.reviewVerdict,
+      ...(input.calibratedReviewVerdict === undefined
+        ? {}
+        : { calibratedReviewVerdict: input.calibratedReviewVerdict }),
       findings: input.findings,
       items: input.items,
       redesignRequired,
@@ -600,6 +731,9 @@ export function buildSnapshot(input: {
     }),
     redesignRequired,
     ...(input.reviewVerdict === undefined ? {} : { reviewVerdict: input.reviewVerdict }),
+    ...(input.calibratedReviewVerdict === undefined
+      ? {}
+      : { calibratedReviewVerdict: input.calibratedReviewVerdict }),
     ...(input.reviewTaskId === undefined ? {} : { reviewTaskId: input.reviewTaskId }),
     ...(input.prototypeNote === undefined ? {} : { prototypeNote: input.prototypeNote }),
     ...(input.prototypeHash === undefined ? {} : { prototypeHash: input.prototypeHash }),

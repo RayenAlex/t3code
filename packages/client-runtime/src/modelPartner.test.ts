@@ -43,7 +43,11 @@ import {
   formatModelPartnerCompactLabel,
   formatModelSelectionOptionSummary,
   isModelPartnerAcceptancePassed,
+  isModelPartnerOpenBlocker,
   isModelPartnerRedesignRequired,
+  isModelPartnerVerdictCalibrated,
+  effectiveModelPartnerReviewVerdict,
+  modelPartnerFindingCalibrationBadge,
   isUnstartedModelImplement,
   latestUserTurnRunIds,
   matchModelPartnerPreset,
@@ -1206,6 +1210,12 @@ describe("model partner labels and prompt", () => {
     );
     expect(prompt).toContain("Focus: Keep the public API stable");
     expect(prompt).toContain("Do not edit files.");
+    expect(prompt).toContain(
+      "Rank findings by impact with file and line references. Reproduce architecture, data-integrity and security failures. Treat style and speculative edges as advice. Do not edit files.",
+    );
+    expect(prompt).not.toContain("Report findings by severity");
+    expect(prompt).toContain("Read the diff before the code.");
+    expect(prompt).toContain('End with a verdict: "approve", or the changes needed to approve.');
     const configured = buildManualReviewPrompt(
       binding({
         reviewer: {
@@ -2347,5 +2357,153 @@ describe("acceptance status helpers", () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  const advisoryFinding = {
+    findingId: "F-low",
+    summary: "Prefer a named constant",
+    severity: "non_blocking" as const,
+    reportedSeverity: "blocking" as const,
+    riskTier: "low_cost" as const,
+    calibrationReason: "low_cost_advisory" as const,
+    dimension: "code" as const,
+    status: "open" as const,
+  };
+
+  const passItems = [
+    {
+      id: "R1",
+      text: "Works",
+      origin: "user" as const,
+      requiredLevel: "L2" as const,
+      status: "pass" as const,
+    },
+  ];
+
+  it("treats calibrated low_cost advice as non-blocking and honors calibrated verdict changes", () => {
+    expect(isModelPartnerOpenBlocker(advisoryFinding)).toBe(false);
+    expect(
+      modelPartnerFindingCalibrationBadge({
+        severity: "non_blocking",
+        reportedSeverity: "blocking",
+        calibrationReason: "low_cost_advisory",
+      }),
+    ).toEqual({ isHighCost: false, calibrationTag: "downgraded_to_advice" });
+    expect(
+      modelPartnerFindingCalibrationBadge({
+        severity: "non_blocking",
+        reportedSeverity: "blocking",
+      }),
+    ).toEqual({ isHighCost: false, calibrationTag: "downgraded_to_advice" });
+    expect(
+      modelPartnerFindingCalibrationBadge({
+        riskTier: "high_cost",
+        severity: "blocking",
+        calibrationReason: "high_cost_repro",
+      }),
+    ).toEqual({ isHighCost: true, calibrationTag: "escalated_high_cost" });
+    expect(
+      modelPartnerFindingCalibrationBadge({
+        severity: "blocking",
+        calibrationReason: "prior_blocker",
+      }),
+    ).toEqual({ isHighCost: false, calibrationTag: "still_blocking" });
+
+    const calibratedPass = {
+      ...base,
+      items: passItems,
+      findings: [advisoryFinding],
+      independentReviewPassed: true,
+      reviewVerdict: "changes_needed" as const,
+      calibratedReviewVerdict: "pass" as const,
+    };
+    expect(effectiveModelPartnerReviewVerdict(calibratedPass)).toBe("pass");
+    expect(effectiveModelPartnerReviewVerdict(null)).toBeNull();
+    expect(effectiveModelPartnerReviewVerdict({})).toBeNull();
+    expect(isModelPartnerVerdictCalibrated(calibratedPass)).toBe(true);
+    expect(isModelPartnerVerdictCalibrated(base)).toBe(false);
+    expect(isModelPartnerAcceptancePassed(calibratedPass)).toBe(true);
+
+    const report = buildModelPartnerReport({
+      runIds: [],
+      runs: [],
+      subagents: [],
+      attempts: [],
+      providerTurns: [],
+      acceptance: calibratedPass,
+    });
+    expect(report.review).toEqual({ count: 0, openBlocking: 0, verdict: "pass" });
+  });
+
+  it("fails closed on calibrated downgrades, open blockers, mixed risk mismatches, and failing prototypes", () => {
+    const openHighCostBlocker = {
+      findingId: "F-high",
+      summary: "Data loss on concurrent write",
+      severity: "blocking" as const,
+      reportedSeverity: "non_blocking" as const,
+      riskTier: "high_cost" as const,
+      calibrationReason: "high_cost_repro" as const,
+      dimension: "code" as const,
+      status: "open" as const,
+    };
+    const mixedRiskWithBlocker = {
+      ...base,
+      items: passItems,
+      findings: [advisoryFinding, openHighCostBlocker],
+      independentReviewPassed: false,
+      reviewVerdict: "pass" as const,
+      calibratedReviewVerdict: "changes_needed" as const,
+    };
+    expect(effectiveModelPartnerReviewVerdict(mixedRiskWithBlocker)).toBe("changes_needed");
+    expect(isModelPartnerAcceptancePassed(mixedRiskWithBlocker)).toBe(false);
+    expect(
+      buildModelPartnerReport({
+        runIds: [],
+        runs: [],
+        subagents: [],
+        attempts: [],
+        providerTurns: [],
+        acceptance: mixedRiskWithBlocker,
+      }).review,
+    ).toEqual({ count: 0, openBlocking: 1, verdict: "changes_needed" });
+
+    // Stale pass flag with an open calibrated blocker still fails closed.
+    expect(
+      isModelPartnerAcceptancePassed({
+        ...mixedRiskWithBlocker,
+        independentReviewPassed: true,
+      }),
+    ).toBe(false);
+
+    // Unavailable or changes_needed effective verdict fails closed even when independentReviewPassed is true.
+    expect(
+      isModelPartnerAcceptancePassed({
+        ...base,
+        reviewVerdict: "unavailable",
+      }),
+    ).toBe(false);
+    expect(
+      isModelPartnerAcceptancePassed({
+        ...base,
+        reviewVerdict: "changes_needed",
+        calibratedReviewVerdict: "pass",
+        independentReviewPassed: false,
+      }),
+    ).toBe(false);
+
+    // A failing prototype review never passes, even with a calibrated pass verdict.
+    expect(
+      isModelPartnerAcceptancePassed({
+        ...base,
+        items: passItems,
+        reviewVerdict: "changes_needed",
+        calibratedReviewVerdict: "pass",
+        prototypeReview: {
+          verdict: "major_mismatch",
+          mismatches: [{ blocking: true, description: "Layout broken" }],
+          checkedAt: "2026-12-29T00:00:00.000Z",
+        },
+      }),
+    ).toBe(false);
   });
 });

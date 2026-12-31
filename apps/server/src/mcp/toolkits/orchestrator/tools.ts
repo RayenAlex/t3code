@@ -108,7 +108,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`. For partner work only: keep the global plan with Lead/Planner. Brief one slice: output, owner scope, hard constraints, failing counterexample, real check. Ask for conflicts before edits, then deviations and evidence only. Lead accepts each batch before merged review.",
+    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`. For partner work only: keep the global plan with Lead/Planner. Brief one slice: output, owner scope, hard constraints, failing counterexample, real check. Ask for conflicts before edits, then deviations and evidence only. Lead accepts each batch before merged review. For review, request risk tiers and reproducible high-cost counterexamples.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -150,7 +150,7 @@ const TaskCancelTool = Tool.make("task_cancel", {
 
 export const PartnerTaskTool = Tool.make("t3_partner_task", {
   description:
-    "Model-partner acceptance. Lead sets criteria and records its evidence. Partner reviewer: get prior findings, then record_review with verdict, reviewItems and findings. Reuse findingId per root cause. Resolve only after a real recheck. Omission leaves blockers open. Check regressions first on re-review. If redesignRequired, stop repeated fixes and reconsider design. Pass needs evidence >= requiredLevel. reviewer_self only for your own checks. L3/L4 require real UI checks.",
+    "Model-partner acceptance. Lead sets criteria and records its evidence. Partner reviewer: get prior findings, then record_review with verdict, reviewItems and findings. Reuse findingId per root cause. Resolve only after a real recheck. Omission leaves blockers open. Check regressions first on re-review. If redesignRequired, stop repeated fixes and reconsider design. Pass needs evidence >= requiredLevel. reviewer_self only for your own checks. L3/L4 require real UI checks. Rank findings by impact. Set riskTier: high_cost for architecture, double writes, corruption or security breaches requires reproduction (trigger, actual vs expected). low_cost for style or speculative edges is advisory. Use pass when only advice remains and all checks pass. Read the calibrated snapshot.",
   parameters: OrchestratorMcpPartnerTaskInput,
   success: OrchestratorMcpPartnerTaskResult,
   failure: OrchestratorMcpFailure,

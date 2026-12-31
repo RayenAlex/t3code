@@ -539,9 +539,18 @@ export function buildModelPartnerTurnContext(input: {
     const prototypeVisualNote = budget.reviewDimensions.includes("visual")
       ? PROTOTYPE_VISUAL_NOTE
       : undefined;
+    const calibrationNote =
+      partner.policy !== undefined &&
+      reviewer !== null &&
+      reviewer.kind === "model" &&
+      reviewerMissing === undefined
+        ? "Brief reviewers to use riskTier. high_cost needs reproduction. low_cost is advisory."
+        : undefined;
     const notes: ReadonlyArray<OptionalNote | undefined> = [
-      // What a turn can least do without comes first: long model ids leave less room than all of
-      // these need, so they drop in this order rather than the name and focus note, or the turn.
+      // Lower indexes drop first: `withNotes` keeps the tail of this list when bytes run short.
+      calibrationNote === undefined
+        ? undefined
+        : { at: reviewIndex, kind: "sentence", text: calibrationNote },
       planExtraNote === undefined ? undefined : { at: 0, kind: "sentence", text: planExtraNote },
       rateLimitPolicyNote === undefined
         ? undefined

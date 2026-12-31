@@ -548,4 +548,78 @@ describe("ModelPartnerAcceptance wire and internal command boundary", () => {
     });
     expect(withServerOnlyField.findings?.[0]).not.toHaveProperty("stalledRounds");
   });
+
+  it("decodes legacy snapshots without calibration fields and round-trips calibrated fields", () => {
+    const decodeSnapshot = Schema.decodeUnknownSync(ModelPartnerAcceptanceSnapshot);
+    const legacy = decodeSnapshot(snapshot);
+    expect(legacy).toEqual(snapshot);
+    expect(legacy).not.toHaveProperty("calibratedReviewVerdict");
+    expect(legacy.findings[0] ?? {}).not.toHaveProperty("riskTier");
+
+    const calibrated = {
+      ...snapshot,
+      reviewVerdict: "changes_needed",
+      calibratedReviewVerdict: "pass",
+      findings: [
+        {
+          findingId: "CAL-1",
+          summary: "Naming style drift",
+          severity: "non_blocking",
+          reportedSeverity: "blocking",
+          calibrationReason: "low_cost_advisory",
+          riskTier: "low_cost",
+          dimension: "code",
+          status: "open",
+        },
+        {
+          findingId: "CAL-2",
+          summary: "Pool exhaustion on burst",
+          severity: "blocking",
+          reportedSeverity: "non_blocking",
+          calibrationReason: "high_cost_repro",
+          riskTier: "high_cost",
+          dimension: "code",
+          status: "open",
+          reproduction: "50 concurrent requests exhaust pool of 10",
+        },
+      ],
+    };
+    const decoded = decodeSnapshot(calibrated);
+    expect(decoded).toEqual(calibrated);
+    const jsonCodec = Schema.fromJsonString(ModelPartnerAcceptanceSnapshot);
+    expect(Schema.decodeSync(jsonCodec)(Schema.encodeSync(jsonCodec)(decoded))).toEqual(calibrated);
+
+    const parsedMcp = decodePartnerTaskInput({
+      action: "record_review",
+      verdict: "changes_needed",
+      reviewItems: [],
+      findings: [
+        {
+          summary: "Style nit",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "low_cost",
+          reportedSeverity: "non_blocking",
+          calibrationReason: "prior_blocker",
+          calibratedReviewVerdict: "pass",
+        },
+      ],
+    });
+    expect(parsedMcp.findings?.[0]).toEqual({
+      summary: "Style nit",
+      severity: "blocking",
+      dimension: "code",
+      riskTier: "low_cost",
+    });
+    expect(() =>
+      decodePartnerTaskInput({
+        action: "record_review",
+        verdict: "pass",
+        reviewItems: [],
+        findings: [
+          { summary: "x", severity: "blocking", dimension: "code", riskTier: "unknown_tier" },
+        ],
+      }),
+    ).toThrow();
+  });
 });

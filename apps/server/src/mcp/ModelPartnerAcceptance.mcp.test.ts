@@ -2695,4 +2695,653 @@ describe("t3_partner_task", () => {
         assert.strictEqual(missingR1Result.snapshot?.findings[0]?.stalledRounds, undefined);
       }).pipe(Effect.provide(layerEnvironment("partner-acceptance-recovery-accept"))),
   );
+
+  it.effect(
+    "rejects high_cost findings without reproduction atomically without changing snapshot or reviewTaskId",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:calibration-atomic-reject");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "cal-reject-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+        const baseline = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({
+              verdict: "changes_needed",
+              reviewItems: passes().map((entry) =>
+                entry.id === "R2" ? { ...entry, status: "fail" } : entry,
+              ),
+              findings: [
+                {
+                  findingId: "BASE-1",
+                  summary: "Existing blocker",
+                  severity: "blocking",
+                  dimension: "code",
+                  riskTier: "standard",
+                },
+              ],
+            }),
+          ),
+        );
+        assert.strictEqual(baseline.snapshot?.reviewTaskId, review.id);
+
+        // A later review task submits a mix of valid items and one high_cost finding missing reproduction.
+        const review2 = yield* startTask(
+          orchestrator,
+          threadId,
+          "cal-reject-r1",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer2 = scopeFor(review2.childThreadId!, true);
+        const rejected = failureOf(
+          yield* call(
+            reviewer2,
+            reviewPass({
+              verdict: "changes_needed",
+              reviewItems: passes(),
+              findings: [
+                {
+                  findingId: "OK-1",
+                  summary: "Valid minor note",
+                  severity: "non_blocking",
+                  dimension: "code",
+                },
+                {
+                  findingId: "HC-NO-REPRO",
+                  summary: "High cost security concern without repro",
+                  severity: "blocking",
+                  dimension: "code",
+                  riskTier: "high_cost",
+                },
+              ],
+            }),
+          ),
+        );
+        assert.strictEqual(rejected?.code, "invalid_request");
+        assert.include(rejected?.message ?? "", "High-cost findings require");
+        assert.include(rejected?.message ?? "", "unverified");
+
+        const after = resultOf(yield* call(leadScope, { action: "get" }));
+        assert.deepStrictEqual(after.snapshot, baseline.snapshot);
+        assert.strictEqual(after.snapshot?.reviewTaskId, review.id);
+        assert.strictEqual(itemOf(after.snapshot, "R2")?.status, "fail");
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-atomic-reject"))),
+  );
+
+  it.effect(
+    "escalates high_cost non_blocking via reproduction and calibrates verdict pass to changes_needed",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:calibration-high-cost-up");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "cal-hc-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+
+        const reviewed = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({
+              verdict: "pass",
+              reviewItems: passes(),
+              findings: [
+                {
+                  findingId: "HC-UP",
+                  summary: "Pool exhaustion under burst",
+                  severity: "non_blocking",
+                  riskTier: "high_cost",
+                  dimension: "code",
+                  relation: "new",
+                  reproduction: "Run 50 parallel requests against pool size 10: timeouts after 3s",
+                },
+              ],
+            }),
+          ),
+        );
+        assert.strictEqual(reviewed.snapshot?.reviewVerdict, "pass");
+        assert.strictEqual(reviewed.snapshot?.calibratedReviewVerdict, "changes_needed");
+        assert.strictEqual(reviewed.snapshot?.independentReviewPassed, false);
+        const finding = reviewed.snapshot?.findings[0];
+        assert.strictEqual(finding?.severity, "blocking");
+        assert.strictEqual(finding?.reportedSeverity, "non_blocking");
+        assert.strictEqual(finding?.calibrationReason, "high_cost_repro");
+        assert.strictEqual(finding?.riskTier, "high_cost");
+        assert.isTrue((reviewed.notes ?? []).some((note) => note.includes("high_cost_repro")));
+        assert.isTrue((reviewed.notes ?? []).some((note) => note.includes("changes_needed")));
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-high-cost-up"))),
+  );
+
+  it.effect(
+    "downgrades low_cost blocking and calibrates narrow changes_needed to pass only when all guards hold",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:calibration-low-cost-down");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "cal-lc-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+
+        const reviewed = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({
+              verdict: "changes_needed",
+              reviewItems: passes(),
+              findings: [
+                {
+                  findingId: "LC-DOWN",
+                  summary: "Naming convention style drift",
+                  severity: "blocking",
+                  riskTier: "low_cost",
+                  dimension: "code",
+                  relation: "new",
+                },
+              ],
+            }),
+          ),
+        );
+        assert.strictEqual(reviewed.snapshot?.reviewVerdict, "changes_needed");
+        assert.strictEqual(reviewed.snapshot?.calibratedReviewVerdict, "pass");
+        assert.strictEqual(reviewed.snapshot?.independentReviewPassed, true);
+        const finding = reviewed.snapshot?.findings[0];
+        assert.strictEqual(finding?.severity, "non_blocking");
+        assert.strictEqual(finding?.reportedSeverity, "blocking");
+        assert.strictEqual(finding?.calibrationReason, "low_cost_advisory");
+        assert.isTrue((reviewed.notes ?? []).some((note) => note.includes("low_cost_advisory")));
+
+        // Reviewer is a model reviewer in partner(); switching binding to a non-model reviewer prevents calibration.
+        const nonModelThread = ThreadId.make("thread:calibration-non-model-reviewer");
+        yield* startThread(orchestrator, nonModelThread, partner({ reviewer: { kind: "lead" } }));
+        yield* call(scopeFor(nonModelThread), { action: "set_acceptance", items: requirements });
+        const nonModelTask = yield* startTask(
+          orchestrator,
+          nonModelThread,
+          "cal-non-model-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const nonModelRaw = yield* call(
+          scopeFor(nonModelTask.childThreadId!, true),
+          reviewPass({
+            verdict: "changes_needed",
+            reviewItems: passes(),
+            findings: [
+              {
+                summary: "Style nit",
+                severity: "blocking",
+                riskTier: "low_cost",
+                dimension: "code",
+              },
+            ],
+          }),
+        );
+        assert.notStrictEqual(nonModelRaw.isError, true);
+        const nonModelReview = resultOf(nonModelRaw);
+        assert.strictEqual(nonModelReview.snapshot?.calibratedReviewVerdict, undefined);
+        assert.strictEqual(nonModelReview.snapshot?.independentReviewPassed, false);
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-low-cost-down"))),
+  );
+
+  it.effect("enforces every negative guard on narrow changes_needed to pass calibration", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const lowCostNit = {
+        summary: "Minor comment style",
+        severity: "blocking",
+        riskTier: "low_cost",
+        dimension: "code",
+      };
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly seedFindings?: ReadonlyArray<Args>;
+        readonly args: Args;
+      }> = [
+        {
+          label: "empty findings",
+          args: { verdict: "changes_needed", reviewItems: passes(), findings: [] },
+        },
+        {
+          label: "only low_cost resolved (no open low_cost)",
+          seedFindings: [lowCostNit],
+          args: {
+            verdict: "changes_needed",
+            reviewItems: passes(),
+            findings: [
+              {
+                ...lowCostNit,
+                relation: "resolved",
+                reproduction: "Cleaned up naming",
+              },
+            ],
+          },
+        },
+        {
+          label: "mixed low_cost and standard",
+          args: {
+            verdict: "changes_needed",
+            reviewItems: passes(),
+            findings: [
+              lowCostNit,
+              { summary: "Standard nit", severity: "non_blocking", dimension: "code" },
+            ],
+          },
+        },
+        {
+          label: "mixed low_cost and standard riskTier explicit",
+          args: {
+            verdict: "changes_needed",
+            reviewItems: passes(),
+            findings: [
+              lowCostNit,
+              {
+                summary: "Standard issue",
+                severity: "non_blocking",
+                riskTier: "standard",
+                dimension: "code",
+              },
+            ],
+          },
+        },
+        {
+          label: "one reviewItem failed",
+          args: {
+            verdict: "changes_needed",
+            reviewItems: passes().map((entry) =>
+              entry.id === "R1" ? { ...entry, status: "fail" } : entry,
+            ),
+            findings: [lowCostNit],
+          },
+        },
+        {
+          label: "failing prototype review",
+          args: {
+            verdict: "changes_needed",
+            reviewItems: passes(),
+            findings: [lowCostNit],
+            prototypeReview: {
+              verdict: "minor_diff",
+              mismatches: [{ blocking: true, description: "Primary button overlaps footer" }],
+            },
+          },
+        },
+      ];
+      for (let index = 0; index < cases.length; index += 1) {
+        const testCase = cases[index]!;
+        const threadId = ThreadId.make(`thread:cal-guard-${index}`);
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const first = yield* startTask(
+          orchestrator,
+          threadId,
+          `cal-guard-${index}-r0`,
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        yield* call(
+          scopeFor(first.childThreadId!, true),
+          reviewPass({
+            verdict: "changes_needed",
+            reviewItems: passes(),
+            findings: testCase.seedFindings ?? [],
+          }),
+        );
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          `cal-guard-${index}-r1`,
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const rawReviewed = yield* call(
+          scopeFor(review.childThreadId!, true),
+          reviewPass({ ...testCase.args }),
+        );
+        assert.notStrictEqual(
+          rawReviewed.isError,
+          true,
+          `Call rejected for ${testCase.label}: ${JSON.stringify(rawReviewed.content)}`,
+        );
+        const reviewed = resultOf(rawReviewed);
+        assert.strictEqual(
+          reviewed.snapshot?.calibratedReviewVerdict,
+          undefined,
+          `Guard failed for: ${testCase.label}`,
+        );
+        assert.strictEqual(reviewed.snapshot?.independentReviewPassed, false);
+
+        // Duplicate reviewItems ids never count as explicit complete review.
+        const duplicateItem = resultOf(
+          yield* call(
+            scopeFor(review.childThreadId!, true),
+            reviewPass({
+              verdict: "changes_needed",
+              reviewItems: [
+                ...passes(),
+                { id: "R1", status: "pass", evidenceLevel: "L4", source: "reviewer_self" },
+              ],
+              findings: [lowCostNit],
+            }),
+          ),
+        );
+        assert.strictEqual(duplicateItem.snapshot?.calibratedReviewVerdict, undefined);
+
+        // Unknown reviewItems ids never count as explicit complete review.
+        const unknownItem = resultOf(
+          yield* call(
+            scopeFor(review.childThreadId!, true),
+            reviewPass({
+              verdict: "changes_needed",
+              reviewItems: [
+                ...passes(),
+                { id: "GHOST", status: "pass", evidenceLevel: "L4", source: "reviewer_self" },
+              ],
+              findings: [lowCostNit],
+            }),
+          ),
+        );
+        assert.strictEqual(unknownItem.snapshot?.calibratedReviewVerdict, undefined);
+      }
+
+      // Omitted acceptance item relying on a PRIOR PASS (item.status === "pass" in current.items).
+      const threadId = ThreadId.make("thread:cal-guard-prior-pass");
+      yield* startThread(orchestrator, threadId, partner());
+      const leadScope = scopeFor(threadId);
+      yield* call(leadScope, { action: "set_acceptance", items: requirements });
+      const review = yield* startTask(
+        orchestrator,
+        threadId,
+        "cal-guard-prior-r0",
+        "gpt-5.4-reviewer",
+        "review",
+      );
+      const reviewer = scopeFor(review.childThreadId!, true);
+      yield* call(reviewer, reviewPass());
+      const omittedPriorPass = resultOf(
+        yield* call(
+          reviewer,
+          reviewPass({
+            verdict: "changes_needed",
+            reviewItems: passes().filter((entry) => entry.id !== "R3"),
+            findings: [lowCostNit],
+          }),
+        ),
+      );
+      assert.strictEqual(itemOf(omittedPriorPass.snapshot, "R3")?.status, "pass");
+      assert.strictEqual(omittedPriorPass.snapshot?.calibratedReviewVerdict, undefined);
+      assert.strictEqual(omittedPriorPass.snapshot?.independentReviewPassed, false);
+    }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-negative-guards"))),
+  );
+
+  it.effect(
+    "clears calibratedReviewVerdict on set_acceptance, record_evidence, and unavailable review",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:calibration-clear");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "cal-clear-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+
+        const makeCalibrated = () =>
+          call(
+            reviewer,
+            reviewPass({
+              verdict: "pass",
+              reviewItems: passes(),
+              findings: [
+                {
+                  summary: "Security boundary concern",
+                  severity: "non_blocking",
+                  riskTier: "high_cost",
+                  dimension: "code",
+                  reproduction: "Crafted input crosses tenant boundary",
+                },
+              ],
+            }),
+          );
+
+        const initial = resultOf(yield* makeCalibrated());
+        assert.strictEqual(initial.snapshot?.calibratedReviewVerdict, "changes_needed");
+
+        const afterEvidence = resultOf(
+          yield* call(leadScope, {
+            action: "record_evidence",
+            itemId: "R1",
+            status: "pass",
+            evidenceLevel: "L2",
+          }),
+        );
+        assert.strictEqual(afterEvidence.snapshot?.calibratedReviewVerdict, undefined);
+        assert.strictEqual(afterEvidence.snapshot?.reviewVerdict, undefined);
+
+        assert.strictEqual(
+          resultOf(yield* makeCalibrated()).snapshot?.calibratedReviewVerdict,
+          "changes_needed",
+        );
+        const afterSet = resultOf(
+          yield* call(leadScope, {
+            action: "set_acceptance",
+            items: requirements.map((item) =>
+              item.id === "R2" ? { ...item, text: "Updated R2 requirement" } : item,
+            ),
+          }),
+        );
+        assert.strictEqual(afterSet.snapshot?.calibratedReviewVerdict, undefined);
+
+        assert.strictEqual(
+          resultOf(yield* makeCalibrated()).snapshot?.calibratedReviewVerdict,
+          "changes_needed",
+        );
+        const afterUnavailable = resultOf(
+          yield* call(reviewer, {
+            action: "record_review",
+            verdict: "unavailable",
+            reviewItems: passes(),
+          }),
+        );
+        assert.strictEqual(afterUnavailable.snapshot?.calibratedReviewVerdict, undefined);
+        assert.strictEqual(afterUnavailable.snapshot?.reviewVerdict, "unavailable");
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-clear"))),
+  );
+
+  it.effect(
+    "preserves prior high_cost blocker proof over MCP against low_cost downgrade and standard tier reduction",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:calibration-prior-proof");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+
+        const report = (key: string, findings: Args[]) =>
+          Effect.gen(function* () {
+            const review = yield* startTask(
+              orchestrator,
+              threadId,
+              key,
+              "gpt-5.4-reviewer",
+              "review",
+            );
+            return resultOf(
+              yield* call(
+                scopeFor(review.childThreadId!, true),
+                reviewPass({ verdict: "changes_needed", reviewItems: passes(), findings }),
+              ),
+            );
+          });
+
+        const summary = "Payment retry double-debits account";
+        const originalProof = "Retry twice: got 2 debits, expected 1";
+        const r0 = yield* report("cal-prior-r0", [
+          {
+            findingId: "F1",
+            summary,
+            severity: "blocking",
+            riskTier: "high_cost",
+            dimension: "code",
+            relation: "new",
+            reproduction: originalProof,
+          },
+        ]);
+        assert.strictEqual(r0.snapshot?.findings[0]?.riskTier, "high_cost");
+        assert.strictEqual(r0.snapshot?.findings[0]?.severity, "blocking");
+        assert.strictEqual(r0.snapshot?.findings[0]?.reproduction, originalProof);
+
+        const r1 = yield* report("cal-prior-r1", [
+          {
+            findingId: "F1",
+            summary,
+            severity: "non_blocking",
+            riskTier: "low_cost",
+            dimension: "code",
+            relation: "persists",
+            reproduction: "minor naming issue",
+          },
+        ]);
+        assert.strictEqual(r1.snapshot?.findings[0]?.riskTier, "high_cost");
+        assert.strictEqual(r1.snapshot?.findings[0]?.severity, "blocking");
+        assert.strictEqual(r1.snapshot?.findings[0]?.calibrationReason, "prior_blocker");
+        assert.strictEqual(r1.snapshot?.findings[0]?.reproduction, originalProof);
+        assert.strictEqual(r1.snapshot?.independentReviewPassed, false);
+
+        const r2 = yield* report("cal-prior-r2", [
+          {
+            findingId: "F1",
+            summary,
+            severity: "blocking",
+            riskTier: "standard",
+            dimension: "code",
+            relation: "persists",
+            reproduction: "Only a minor log message formatting difference remains",
+          },
+        ]);
+        assert.strictEqual(r2.snapshot?.findings[0]?.riskTier, "high_cost");
+        assert.strictEqual(r2.snapshot?.findings[0]?.severity, "blocking");
+        assert.strictEqual(r2.snapshot?.findings[0]?.reproduction, originalProof);
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-prior-proof"))),
+  );
+
+  it.effect(
+    "calibrates direct high_cost blocking pass to changes_needed while leaving untiered blockers uncalibrated",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:calibration-high-verdict");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "cal-high-verdict-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+
+        const reviewed = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({
+              verdict: "pass",
+              reviewItems: passes().map((entry) =>
+                entry.id === "R1" ? { ...entry, evidenceLevel: "L2" } : entry,
+              ),
+              findings: [
+                {
+                  findingId: "F1",
+                  summary: "Unbounded retry storm saturates workers",
+                  severity: "blocking",
+                  riskTier: "high_cost",
+                  dimension: "code",
+                  relation: "new",
+                  reproduction:
+                    "Trigger 200 concurrent retries against failing upstream: queue never drains",
+                },
+              ],
+            }),
+          ),
+        );
+        assert.strictEqual(itemOf(reviewed.snapshot, "R1")?.status, "pass");
+        assert.strictEqual(itemOf(reviewed.snapshot, "R1")?.evidenceLevel, "L2");
+        assert.strictEqual(reviewed.snapshot?.reviewVerdict, "pass");
+        assert.strictEqual(reviewed.snapshot?.calibratedReviewVerdict, "changes_needed");
+        assert.strictEqual(reviewed.snapshot?.independentReviewPassed, false);
+        assert.strictEqual(reviewed.snapshot?.findings[0]?.severity, "blocking");
+        assert.strictEqual(reviewed.snapshot?.findings[0]?.riskTier, "high_cost");
+        assert.strictEqual(reviewed.snapshot?.findings[0]?.calibrationReason, undefined);
+
+        const legacyThreadId = ThreadId.make("thread:calibration-legacy-untiered-verdict");
+        yield* startThread(orchestrator, legacyThreadId, partner());
+        yield* call(scopeFor(legacyThreadId), {
+          action: "set_acceptance",
+          items: requirements,
+        });
+        const legacyReview = yield* startTask(
+          orchestrator,
+          legacyThreadId,
+          "cal-legacy-verdict-r0",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const legacy = resultOf(
+          yield* call(
+            scopeFor(legacyReview.childThreadId!, true),
+            reviewPass({
+              verdict: "pass",
+              reviewItems: passes(),
+              findings: [
+                {
+                  findingId: "LEGACY-1",
+                  summary: "Legacy untiered blocker",
+                  severity: "blocking",
+                  dimension: "code",
+                  relation: "new",
+                },
+              ],
+            }),
+          ),
+        );
+        assert.strictEqual(legacy.snapshot?.reviewVerdict, "pass");
+        assert.strictEqual(legacy.snapshot?.calibratedReviewVerdict, undefined);
+        assert.strictEqual(legacy.snapshot?.independentReviewPassed, false);
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-cal-high-verdict"))),
+  );
 });

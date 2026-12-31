@@ -1,12 +1,14 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   emptyModelPartnerControlState,
+  type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerFindingItem,
   type ModelPartnerPreset,
   ModelPartnerPresetId,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { useMessages } from "gt-react";
 
@@ -705,6 +707,259 @@ it("shows the skip notice, disables buttons without permission, and hides withou
     .toBeInTheDocument();
 });
 
+const stripWithAcceptance = (
+  acceptance: ModelPartnerAcceptanceSnapshot,
+  overrides: Partial<TurnPartnerPresentation> = {},
+) =>
+  strip({
+    notice: "progress",
+    state: {
+      ...reviewedTurn,
+      steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+      acceptance,
+    },
+    ...overrides,
+  });
+
+const lowCostAdvisory = (index: number): ModelPartnerFindingItem => ({
+  findingId: `F-low-${index}`,
+  summary: `Advisory cleanup ${index}`,
+  severity: "non_blocking",
+  reportedSeverity: "blocking",
+  riskTier: "low_cost",
+  calibrationReason: "low_cost_advisory",
+  dimension: "code",
+  status: "open",
+});
+
+it("shows calibrated verdict notes with the original verdict and effective pass/fail status", async () => {
+  const baseAcceptance: ModelPartnerAcceptanceSnapshot = {
+    items: [{ id: "R1", text: "Works", origin: "user", requiredLevel: "L2", status: "pass" }],
+    findings: [lowCostAdvisory(1)],
+    independentReviewPassed: true,
+    reviewVerdict: "changes_needed",
+    calibratedReviewVerdict: "pass",
+    updatedAt: "2026-12-30T07:00:00.000Z",
+  };
+
+  await using passedScreen = await render(stripWithAcceptance(baseAcceptance));
+  // Folded strip and open acceptance tab both read the calibrated pass verdict, never raw changes_needed.
+  await expect
+    .element(passedScreen.getByText("Turn finished with a passing review"))
+    .toBeInTheDocument();
+  await expect
+    .element(passedScreen.getByText("Code changed, but no review ran."))
+    .not.toBeInTheDocument();
+  await openAcceptance(passedScreen);
+  await expect.element(passedScreen.getByText("Independent review passed")).toBeInTheDocument();
+  await expect.element(passedScreen.getByText("Passed with advice only")).toBeInTheDocument();
+  await expect
+    .element(passedScreen.getByText("Original verdict: Changes needed"))
+    .toBeInTheDocument();
+  expect(
+    passedScreen.container.querySelector('[data-partner-verdict-calibrated="pass"]'),
+  ).not.toBeNull();
+  expect(
+    passedScreen.container.querySelector('[data-partner-finding-calibration="low_cost_advisory"]')
+      ?.textContent,
+  ).toBe("Downgraded to advice");
+  expect(
+    passedScreen.container
+      .querySelector('[data-partner-acceptance="true"]')
+      ?.getAttribute("data-partner-acceptance-status"),
+  ).toBe("passed");
+
+  // Reverse calibration (pass -> changes_needed) keeps an open calibrated blocker unmet.
+  const downgradedAcceptance: ModelPartnerAcceptanceSnapshot = {
+    ...baseAcceptance,
+    findings: [
+      {
+        findingId: "F-high-1",
+        summary: "Balance can go negative under retry",
+        severity: "blocking",
+        reportedSeverity: "non_blocking",
+        riskTier: "high_cost",
+        calibrationReason: "high_cost_repro",
+        dimension: "code",
+        status: "open",
+        reproduction: "Retry transfer twice concurrently",
+      },
+      {
+        findingId: "F-prior-1",
+        summary: "Session token still logged in plaintext",
+        severity: "blocking",
+        calibrationReason: "prior_blocker",
+        dimension: "code",
+        status: "open",
+      },
+    ],
+    independentReviewPassed: false,
+    reviewVerdict: "pass",
+    calibratedReviewVerdict: "changes_needed",
+  };
+  await using unmetScreen = await render(stripWithAcceptance(downgradedAcceptance));
+  await expect.element(unmetScreen.getByText("2 open blockers")).toBeInTheDocument();
+  await openAcceptance(unmetScreen);
+  await expect.element(unmetScreen.getByText("Acceptance not yet met")).toBeInTheDocument();
+  await expect.element(unmetScreen.getByText("Original verdict: Passed")).toBeInTheDocument();
+  await expect.element(unmetScreen.getByText("Passed with advice only")).not.toBeInTheDocument();
+  expect(
+    unmetScreen.container.querySelector('[data-partner-verdict-calibrated="changes_needed"]'),
+  ).not.toBeNull();
+
+  const riskBadges = Array.from(
+    unmetScreen.container.querySelectorAll("[data-partner-finding-risk='high_cost']"),
+  ).map((node) => node.textContent);
+  expect(riskBadges).toEqual(["High cost"]);
+  expect(
+    unmetScreen.container.querySelector('[data-partner-finding-calibration="high_cost_repro"]')
+      ?.textContent,
+  ).toBe("High cost");
+  expect(
+    unmetScreen.container.querySelector('[data-partner-finding-calibration="prior_blocker"]')
+      ?.textContent,
+  ).toBe("Still blocking");
+
+  // Sorting puts open blockers ahead of downgraded advice, which comes ahead of other suggestions.
+  const rows = Array.from(
+    unmetScreen.container.querySelectorAll('[data-partner-open-blockers="true"] li'),
+  ).map((node) => node.textContent ?? "");
+  expect(rows[0]).toContain("Balance can go negative under retry");
+  expect(rows[1]).toContain("Session token still logged in plaintext");
+});
+
+it("expands the more-open-findings toggle to reveal a fourth downgraded finding and collapses again", async () => {
+  const findings: ReadonlyArray<ModelPartnerFindingItem> = [
+    { summary: "Plain nit", severity: "non_blocking", dimension: "code", status: "open" },
+    lowCostAdvisory(1),
+    lowCostAdvisory(2),
+    lowCostAdvisory(3),
+    lowCostAdvisory(4),
+  ];
+  const acceptance: ModelPartnerAcceptanceSnapshot = {
+    items: [{ id: "R1", text: "Works", origin: "user", requiredLevel: "L2", status: "fail" }],
+    findings,
+    independentReviewPassed: false,
+    reviewVerdict: "changes_needed",
+    updatedAt: "2026-12-30T07:00:00.000Z",
+  };
+  await using screen = await render(stripWithAcceptance(acceptance));
+  await openAcceptance(screen);
+
+  const moreButton = screen.getByRole("button", { name: "And 2 more open findings" });
+  expect(moreButton.element().getAttribute("data-partner-more-findings")).toBe("2");
+  await expect.element(moreButton).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText("Advisory cleanup 1")).toBeInTheDocument();
+  await expect.element(screen.getByText("Advisory cleanup 2")).toBeInTheDocument();
+  await expect.element(screen.getByText("Advisory cleanup 3")).toBeInTheDocument();
+  expect(screen.container.textContent).not.toContain("Advisory cleanup 4");
+
+  await moreButton.click();
+  await expect
+    .element(screen.getByRole("button", { name: "Show fewer" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Advisory cleanup 4")).toBeInTheDocument();
+  await expect.element(screen.getByText("Plain nit")).toBeInTheDocument();
+  expect(
+    document
+      .querySelector("[data-partner-more-findings]")
+      ?.getAttribute("data-partner-more-findings"),
+  ).toBe("2");
+
+  await screen.getByRole("button", { name: "Show fewer" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "And 2 more open findings" }))
+    .toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.textContent).not.toContain("Advisory cleanup 4");
+});
+
+it.each([
+  {
+    locale: "en",
+    expandLabel: "Expand",
+    blockersTabPattern: /^Open blockers/,
+    toggleName: "Reproducible counterexample",
+    highCostLabel: "High cost",
+    reproduction:
+      "With 200 concurrent transfers and 500ms latency, the second write overwrites the first balance: expected 150, got 100. Repeat with GET /balance after retry.",
+  },
+  {
+    locale: "zh",
+    expandLabel: "展开",
+    blockersTabPattern: /^未解决阻断/,
+    toggleName: "可复现反例",
+    highCostLabel: "高代价",
+    reproduction:
+      "在并发写入 200 条记录且网络延迟超过 500ms 时，第二个事务覆盖第一个事务的余额：期望余额为 150，实际余额为 100。重试后再次查询余额即可稳定复现该数据错误。",
+  },
+] as const)(
+  "toggles a keyboard-accessible reproducible counterexample inside the fixed blocker panel in $locale on a narrow viewport",
+  async ({ locale, expandLabel, blockersTabPattern, toggleName, highCostLabel, reproduction }) => {
+    const originalWidth = window.innerWidth;
+    const originalHeight = window.innerHeight;
+    await page.viewport(360, 740);
+    try {
+      const acceptance: ModelPartnerAcceptanceSnapshot = {
+        items: [],
+        findings: [
+          {
+            summary: "Concurrent balance overwrite loses committed updates",
+            severity: "blocking",
+            dimension: "code",
+            status: "open",
+            riskTier: "high_cost",
+            calibrationReason: "high_cost_repro",
+            reproduction,
+          },
+        ],
+        independentReviewPassed: false,
+        reviewVerdict: "changes_needed",
+        updatedAt: "2026-12-30T07:00:00.000Z",
+      };
+      const container = document.createElement("div");
+      container.style.width = "360px";
+      await using screen = await render(stripWithAcceptance(acceptance), { container, locale });
+
+      await screen.getByRole("button", { name: expandLabel, exact: true }).click();
+      await screen.getByRole("tab", { name: blockersTabPattern }).click();
+
+      expect(screen.container.textContent).toContain(highCostLabel);
+      const panel = screen.container.querySelector<HTMLElement>("[role='tabpanel']")!;
+      expect(panel.className).toContain("h-30.5");
+      const heightBefore = panel.getBoundingClientRect().height;
+      expect(heightBefore).toBeGreaterThan(100);
+      expect(screen.container.querySelector("[data-partner-finding-reproduction]")).toBeNull();
+
+      const toggle = screen.getByRole("button", { name: toggleName });
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+      toggle.element().focus();
+      expect(document.activeElement).toBe(toggle.element());
+
+      await userEvent.keyboard("{Enter}");
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+      const reproNode = screen.container.querySelector<HTMLElement>(
+        '[data-partner-finding-reproduction="true"]',
+      );
+      expect(reproNode).not.toBeNull();
+      expect(reproNode?.textContent).toContain(reproduction);
+      await expect.element(screen.getByText(reproduction, { exact: false })).toBeInTheDocument();
+
+      // The fixed drawer never grows over the thread and nothing overflows horizontally.
+      expect(Math.abs(panel.getBoundingClientRect().height - heightBefore)).toBeLessThanOrEqual(1);
+      expect(panel.scrollHeight).toBeLessThanOrEqual(panel.clientHeight + 1);
+      expect(reproNode!.scrollWidth).toBeLessThanOrEqual(reproNode!.clientWidth + 1);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+      // Space toggles it closed again without losing focus on the control.
+      await userEvent.keyboard(" ");
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.container.querySelector("[data-partner-finding-reproduction]")).toBeNull();
+    } finally {
+      await page.viewport(originalWidth, originalHeight);
+    }
+  },
+);
+
 it("shows finding dimension tags for open findings and the prototype short hash", async () => {
   await using screen = await render(
     strip({
@@ -1326,7 +1581,11 @@ function partnerStateCases() {
       turn: turn({
         state: {
           ...reviewedTurn,
-          acceptance: { ...acceptanceWith([]), independentReviewPassed: true },
+          acceptance: {
+            ...acceptanceWith([]),
+            independentReviewPassed: true,
+            reviewVerdict: "pass",
+          },
         },
         notice: "progress",
       }),
@@ -1347,6 +1606,46 @@ function partnerStateCases() {
         notice: "progress",
       }),
       text: "Design review needed",
+      state: {
+        tone: "warn",
+        pose: "failure",
+        busy: false,
+        bubble: "Needs attention",
+        plate: "Needs attention",
+      },
+    },
+    {
+      name: "a verdict calibrated from changes_needed to pass",
+      turn: turn({
+        state: {
+          ...reviewedTurn,
+          acceptance: {
+            ...acceptanceWith([]),
+            independentReviewPassed: true,
+            reviewVerdict: "changes_needed",
+            calibratedReviewVerdict: "pass",
+          },
+        },
+        notice: "progress",
+      }),
+      text: "Turn finished with a passing review",
+      state: { tone: "ok", pose: "success", busy: false, bubble: "All done!", plate: "Passed" },
+    },
+    {
+      name: "a verdict calibrated to changes_needed without open blockers",
+      turn: turn({
+        state: {
+          ...reviewedTurn,
+          acceptance: {
+            ...acceptanceWith([lowCostAdvisory(1)]),
+            independentReviewPassed: false,
+            reviewVerdict: "pass",
+            calibratedReviewVerdict: "changes_needed",
+          },
+        },
+        notice: "progress",
+      }),
+      text: "Changes needed",
       state: {
         tone: "warn",
         pose: "failure",

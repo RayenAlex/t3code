@@ -6,6 +6,7 @@ import {
   buildSnapshot,
   computeIndependentReviewPassed,
   computeRedesignRequired,
+  effectiveReviewVerdict,
   isPartnerReviewTask,
   levelRank,
   mergeDraftItems,
@@ -793,5 +794,702 @@ describe("prototypeHash on snapshots", () => {
       updatedAt: "2026-12-25T00:00:00.000Z",
     });
     expect(kept && "prototypeHash" in kept).toBe(false);
+  });
+});
+
+describe("finding calibration audit perspective", () => {
+  const parseOk = (reported: Parameters<typeof parseFinding>[0]) => {
+    const parsed = parseFinding(reported);
+    if (!parsed.ok) throw new Error(`Expected finding to parse: ${parsed.message}`);
+    return parsed.finding;
+  };
+
+  it("escalates high_cost reported non_blocking with reproduction to blocking and rejects high_cost without reproduction", () => {
+    const escalated = parseFinding({
+      findingId: "HC-1",
+      summary: "Transaction isolation broken",
+      severity: "non_blocking",
+      riskTier: "high_cost",
+      dimension: "code",
+      reproduction: "Two concurrent transfers overdraw account to -50",
+    });
+    expect(escalated.ok).toBe(true);
+    if (!escalated.ok) return;
+    expect(escalated.finding).toEqual({
+      findingId: "HC-1",
+      summary: "Transaction isolation broken",
+      severity: "blocking",
+      riskTier: "high_cost",
+      reportedSeverity: "non_blocking",
+      calibrationReason: "high_cost_repro",
+      dimension: "code",
+      status: "open",
+      reproduction: "Two concurrent transfers overdraw account to -50",
+    });
+
+    const alreadyBlocking = parseOk({
+      summary: "SQL injection",
+      severity: "blocking",
+      riskTier: "high_cost",
+      dimension: "code",
+      reproduction: "Payload ' OR 1=1 drops filter",
+    });
+    expect(alreadyBlocking.severity).toBe("blocking");
+    expect(alreadyBlocking).not.toHaveProperty("reportedSeverity");
+    expect(alreadyBlocking).not.toHaveProperty("calibrationReason");
+
+    const missingRepro = parseFinding({
+      summary: "Speculative architecture risk",
+      severity: "blocking",
+      riskTier: "high_cost",
+      dimension: "code",
+    });
+    expect(missingRepro.ok).toBe(false);
+    if (missingRepro.ok) return;
+    expect(missingRepro.message).toContain("High-cost findings require");
+    expect(missingRepro.message).toContain("unverified");
+
+    // Resolved reports keep reported severity and never require high_cost reproduction of an open issue.
+    const resolvedHighCost = parseOk({
+      summary: "SQL injection",
+      severity: "non_blocking",
+      riskTier: "high_cost",
+      dimension: "code",
+      relation: "resolved",
+      reproduction: "Verified parameterized query blocks payload",
+    });
+    expect(resolvedHighCost).toMatchObject({
+      status: "resolved",
+      relation: "resolved",
+      severity: "non_blocking",
+      riskTier: "high_cost",
+    });
+    expect(resolvedHighCost).not.toHaveProperty("calibrationReason");
+  });
+
+  it("downgrades low_cost reported blocking to non_blocking and keeps standard/omitted riskTier unchanged", () => {
+    const downgraded = parseFinding({
+      summary: "Variable naming style",
+      severity: "blocking",
+      riskTier: "low_cost",
+      dimension: "code",
+    });
+    expect(downgraded.ok).toBe(true);
+    if (!downgraded.ok) return;
+    expect(downgraded.finding).toEqual({
+      summary: "Variable naming style",
+      severity: "non_blocking",
+      riskTier: "low_cost",
+      reportedSeverity: "blocking",
+      calibrationReason: "low_cost_advisory",
+      dimension: "code",
+      status: "open",
+    });
+
+    const standard = parseOk({
+      summary: "Standard issue",
+      severity: "blocking",
+      riskTier: "standard",
+      dimension: "code",
+    });
+    expect(standard).toMatchObject({ severity: "blocking", riskTier: "standard" });
+    expect(standard).not.toHaveProperty("calibrationReason");
+  });
+
+  it("rejects any duplicate findingId in the same report even on open/open with the same groupKey", () => {
+    const openOpen = mergeFindings({
+      previous: [],
+      reported: [
+        { ...finding("Same issue"), findingId: "DUP-1" },
+        { ...finding("Same issue", "non_blocking"), findingId: "DUP-1" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(openOpen).toEqual({
+      ok: false,
+      message: 'Duplicate findingId "DUP-1" in the same report.',
+    });
+
+    const prev = [{ ...finding("Tracked"), findingId: "DUP-2" }];
+    const openOpenExisting = mergeFindings({
+      previous: prev,
+      reported: [
+        { ...finding("Tracked"), findingId: "DUP-2" },
+        { ...finding("Tracked"), findingId: "DUP-2" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(openOpenExisting.ok).toBe(false);
+
+    const openResolved = mergeFindings({
+      previous: prev,
+      reported: [
+        { ...finding("Tracked"), findingId: "DUP-2" },
+        {
+          ...finding("Tracked", "blocking", "resolved"),
+          findingId: "DUP-2",
+          relation: "resolved",
+          reproduction: "Verified fix",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(openResolved).toEqual({
+      ok: false,
+      message: "Conflicting resolved and open reports for finding DUP-2.",
+    });
+  });
+
+  it("combineDuplicateFinding keeps stronger severity then high_cost with reproduction on ID-less ties", () => {
+    const merged = mergeFindings({
+      previous: [],
+      reported: [
+        {
+          summary: "Duplicate root cause",
+          severity: "non_blocking",
+          dimension: "code",
+          status: "open",
+        },
+        {
+          summary: "Duplicate root cause",
+          severity: "non_blocking",
+          dimension: "code",
+          status: "open",
+          riskTier: "high_cost",
+          reproduction: "Repro steps",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.findings).toHaveLength(1);
+    expect(merged.findings[0]).toMatchObject({
+      severity: "non_blocking",
+      riskTier: "high_cost",
+      reproduction: "Repro steps",
+    });
+
+    const strongerSeverityWins = mergeFindings({
+      previous: [],
+      reported: [
+        {
+          summary: "Duplicate severity",
+          severity: "non_blocking",
+          dimension: "code",
+          status: "open",
+          riskTier: "high_cost",
+          reproduction: "Repro steps",
+        },
+        {
+          summary: "Duplicate severity",
+          severity: "blocking",
+          dimension: "code",
+          status: "open",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(strongerSeverityWins.ok).toBe(true);
+    if (!strongerSeverityWins.ok) return;
+    expect(strongerSeverityWins.findings[0]?.severity).toBe("blocking");
+  });
+
+  it("keeps an existing open blocker blocking against low_cost or omitted riskTier and records prior_blocker", () => {
+    const previous: ReadonlyArray<ModelPartnerFindingItem> = [
+      {
+        findingId: "B-1",
+        summary: "Data loss on retry",
+        severity: "blocking",
+        dimension: "code",
+        status: "open",
+        riskTier: "high_cost",
+        reproduction: "Original crash repro",
+        stalledRounds: 1,
+      },
+    ];
+    const notes: Array<string> = [];
+    const reclassifiedLowCost = parseOk({
+      findingId: "B-1",
+      summary: "Data loss on retry",
+      severity: "blocking",
+      riskTier: "low_cost",
+      dimension: "code",
+      relation: "persists",
+    });
+    const merged = mergeFindings({
+      previous,
+      reported: [reclassifiedLowCost],
+      canIncrementStalled: true,
+      notes,
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.findings[0]).toMatchObject({
+      findingId: "B-1",
+      severity: "blocking",
+      riskTier: "high_cost",
+      reproduction: "Original crash repro",
+      reportedSeverity: "blocking",
+      calibrationReason: "prior_blocker",
+      stalledRounds: 2,
+    });
+    expect(notes.some((note) => note.includes("kept as blocking"))).toBe(true);
+
+    // Omitted riskTier + non_blocking report also stays blocking and keeps prior riskTier/reproduction.
+    const omittedTierNotes: Array<string> = [];
+    const omittedTier = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          findingId: "B-1",
+          summary: "Data loss on retry",
+          severity: "non_blocking",
+          dimension: "code",
+          relation: "persists",
+        }),
+      ],
+      canIncrementStalled: false,
+      notes: omittedTierNotes,
+    });
+    expect(omittedTier.ok).toBe(true);
+    if (!omittedTier.ok) return;
+    expect(omittedTier.findings[0]).toMatchObject({
+      severity: "blocking",
+      riskTier: "high_cost",
+      reproduction: "Original crash repro",
+      reportedSeverity: "non_blocking",
+      calibrationReason: "prior_blocker",
+      stalledRounds: 1,
+    });
+    expect(omittedTierNotes.some((note) => note.includes("kept as blocking"))).toBe(true);
+  });
+
+  it("prevents a prior low_cost suggestion from upgrading to blocking without explicit riskTier and new reproduction", () => {
+    const previous: ReadonlyArray<ModelPartnerFindingItem> = [
+      {
+        summary: "Prefer const naming convention",
+        severity: "non_blocking",
+        dimension: "code",
+        status: "open",
+        riskTier: "low_cost",
+      },
+    ];
+    const notes: Array<string> = [];
+    const omittedTier = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          summary: "Prefer const naming convention",
+          severity: "blocking",
+          dimension: "code",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes,
+    });
+    expect(omittedTier.ok).toBe(true);
+    if (!omittedTier.ok) return;
+    expect(omittedTier.findings[0]).toMatchObject({
+      severity: "non_blocking",
+      riskTier: "low_cost",
+      reportedSeverity: "blocking",
+      calibrationReason: "low_cost_advisory",
+    });
+    expect(notes.length).toBeGreaterThan(0);
+
+    // Explicit standard riskTier without a reproduction counterexample still cannot upgrade.
+    const noRepro = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          summary: "Prefer const naming convention",
+          severity: "blocking",
+          riskTier: "standard",
+          dimension: "code",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(noRepro.ok && noRepro.findings[0]?.severity).toBe("non_blocking");
+
+    // Explicit standard/high_cost riskTier plus reproduction counterexample upgrades cleanly.
+    const explicitUpgrade = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          summary: "Prefer const naming convention",
+          severity: "blocking",
+          riskTier: "standard",
+          dimension: "code",
+          reproduction: "Reassigned binding crashes strict-mode path at runtime",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(explicitUpgrade.ok).toBe(true);
+    if (!explicitUpgrade.ok) return;
+    expect(explicitUpgrade.findings[0]).toMatchObject({
+      severity: "blocking",
+      riskTier: "standard",
+      reproduction: "Reassigned binding crashes strict-mode path at runtime",
+    });
+    expect(explicitUpgrade.findings[0]).not.toHaveProperty("calibrationReason");
+  });
+
+  it("preserves prior high_cost blocker proof when rejecting a downgrade or lower riskTier", () => {
+    const previous: ReadonlyArray<ModelPartnerFindingItem> = [
+      {
+        findingId: "F1",
+        summary: "Payment retry double-debits account",
+        severity: "blocking",
+        dimension: "code",
+        status: "open",
+        riskTier: "high_cost",
+        reproduction: "Retry twice: got 2 debits, expected 1",
+      },
+    ];
+
+    const downgraded = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          findingId: "F1",
+          summary: "Payment retry double-debits account",
+          severity: "non_blocking",
+          riskTier: "low_cost",
+          dimension: "code",
+          relation: "persists",
+          reproduction: "minor naming issue",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(downgraded.ok).toBe(true);
+    if (!downgraded.ok) return;
+    expect(downgraded.findings[0]).toMatchObject({
+      findingId: "F1",
+      severity: "blocking",
+      riskTier: "high_cost",
+      calibrationReason: "prior_blocker",
+      reportedSeverity: "non_blocking",
+      reproduction: "Retry twice: got 2 debits, expected 1",
+    });
+
+    const loweredTier = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          findingId: "F1",
+          summary: "Payment retry double-debits account",
+          severity: "blocking",
+          riskTier: "standard",
+          dimension: "code",
+          relation: "persists",
+          reproduction: "Only a minor log wording difference observed",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(loweredTier.ok).toBe(true);
+    if (!loweredTier.ok) return;
+    expect(loweredTier.findings[0]).toMatchObject({
+      findingId: "F1",
+      severity: "blocking",
+      riskTier: "high_cost",
+      reproduction: "Retry twice: got 2 debits, expected 1",
+    });
+
+    // A genuine continuation at high_cost with fresh counterexample evidence still updates proof.
+    const continuedHighCost = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          findingId: "F1",
+          summary: "Payment retry double-debits account",
+          severity: "blocking",
+          riskTier: "high_cost",
+          dimension: "code",
+          relation: "persists",
+          reproduction: "Retry twice on timeout path: still 2 debits in ledger",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(continuedHighCost.ok).toBe(true);
+    if (!continuedHighCost.ok) return;
+    expect(continuedHighCost.findings[0]).toMatchObject({
+      severity: "blocking",
+      riskTier: "high_cost",
+      reproduction: "Retry twice on timeout path: still 2 debits in ledger",
+    });
+  });
+
+  it("retains low_cost riskTier across intermediate standard non_blocking reports until proven blocking upgrade", () => {
+    const round1 = mergeFindings({
+      previous: [],
+      reported: [
+        parseOk({
+          findingId: "LC-TRANSITIVE",
+          summary: "Cache key naming convention",
+          severity: "blocking",
+          riskTier: "low_cost",
+          dimension: "code",
+        }),
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(round1.ok).toBe(true);
+    if (!round1.ok) return;
+    expect(round1.findings[0]).toMatchObject({
+      severity: "non_blocking",
+      riskTier: "low_cost",
+    });
+
+    for (const intermediateReproduction of [
+      undefined,
+      "Renamed local cache key comment for clarity",
+    ]) {
+      const round2Notes: Array<string> = [];
+      const round2 = mergeFindings({
+        previous: round1.findings,
+        reported: [
+          parseOk({
+            findingId: "LC-TRANSITIVE",
+            summary: "Cache key naming convention",
+            severity: "non_blocking",
+            riskTier: "standard",
+            dimension: "code",
+            relation: "persists",
+            ...(intermediateReproduction === undefined
+              ? {}
+              : { reproduction: intermediateReproduction }),
+          }),
+        ],
+        canIncrementStalled: false,
+        notes: round2Notes,
+      });
+      expect(round2.ok).toBe(true);
+      if (!round2.ok) return;
+      expect(round2.findings[0]).toMatchObject({
+        severity: "non_blocking",
+        riskTier: "low_cost",
+      });
+      expect(round2Notes.some((note) => note.includes('retains riskTier "low_cost"'))).toBe(true);
+
+      const round3Notes: Array<string> = [];
+      const round3 = mergeFindings({
+        previous: round2.findings,
+        reported: [
+          parseOk({
+            findingId: "LC-TRANSITIVE",
+            summary: "Cache key naming convention",
+            severity: "blocking",
+            dimension: "code",
+            relation: "persists",
+          }),
+        ],
+        canIncrementStalled: false,
+        notes: round3Notes,
+      });
+      expect(round3.ok).toBe(true);
+      if (!round3.ok) return;
+      expect(round3.findings[0]).toMatchObject({
+        severity: "non_blocking",
+        riskTier: "low_cost",
+        reportedSeverity: "blocking",
+        calibrationReason: "low_cost_advisory",
+      });
+      expect(round3Notes.some((note) => note.includes("kept non_blocking"))).toBe(true);
+    }
+
+    // Explicit blocking upgrade with standard or high_cost riskTier and new reproduction still succeeds.
+    for (const riskTier of ["standard", "high_cost"] as const) {
+      const upgraded = mergeFindings({
+        previous: round1.findings,
+        reported: [
+          parseOk({
+            findingId: "LC-TRANSITIVE",
+            summary: "Cache key naming convention",
+            severity: "blocking",
+            riskTier,
+            dimension: "code",
+            relation: "persists",
+            reproduction: "Collision across tenants reads another user's cached session",
+          }),
+        ],
+        canIncrementStalled: false,
+        notes: [],
+      });
+      expect(upgraded.ok).toBe(true);
+      if (!upgraded.ok) return;
+      expect(upgraded.findings[0]).toMatchObject({
+        severity: "blocking",
+        riskTier,
+        reproduction: "Collision across tenants reads another user's cached session",
+      });
+    }
+
+    // Explicit resolution with reproduction still closes a low_cost finding.
+    const resolved = mergeFindings({
+      previous: round1.findings,
+      reported: [
+        parseOk({
+          findingId: "LC-TRANSITIVE",
+          summary: "Cache key naming convention",
+          severity: "non_blocking",
+          riskTier: "low_cost",
+          dimension: "code",
+          relation: "resolved",
+          reproduction: "Renamed cache key prefix consistently",
+        }),
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.findings[0]).toMatchObject({
+      status: "resolved",
+      relation: "resolved",
+      riskTier: "low_cost",
+    });
+  });
+
+  it("recalibrates a resolved finding freshly on regression without reusing resolution reproduction", () => {
+    const previous: ReadonlyArray<ModelPartnerFindingItem> = [
+      {
+        findingId: "R-1",
+        summary: "Race on save",
+        severity: "blocking",
+        dimension: "code",
+        status: "resolved",
+        relation: "resolved",
+        riskTier: "high_cost",
+        reproduction: "Resolution proof: 100 concurrent saves passed",
+        stalledRounds: 0,
+        reportedSeverity: "non_blocking",
+        calibrationReason: "high_cost_repro",
+      },
+    ];
+    // Regression reported low_cost + non_blocking must be freshly calibrated (not inherit blocking/repro from prev).
+    const incoming = parseOk({
+      findingId: "R-1",
+      summary: "Race on save",
+      severity: "blocking",
+      riskTier: "low_cost",
+      dimension: "code",
+      relation: "regression",
+    });
+    const merged = mergeFindings({
+      previous,
+      reported: [incoming],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.findings[0]).toEqual({
+      findingId: "R-1",
+      summary: "Race on save",
+      severity: "non_blocking",
+      dimension: "code",
+      status: "open",
+      relation: "regression",
+      riskTier: "low_cost",
+      reportedSeverity: "blocking",
+      calibrationReason: "low_cost_advisory",
+      stalledRounds: 0,
+    });
+  });
+
+  it("never increments stalledRounds or triggers redesignRequired for low_cost advisory findings", () => {
+    const previous: ReadonlyArray<ModelPartnerFindingItem> = [
+      parseOk({
+        findingId: "LC-1",
+        summary: "Style preference",
+        severity: "blocking",
+        riskTier: "low_cost",
+        dimension: "code",
+      }),
+    ];
+    const merged = mergeFindings({
+      previous,
+      reported: [
+        parseOk({
+          findingId: "LC-1",
+          summary: "Style preference",
+          severity: "blocking",
+          riskTier: "low_cost",
+          dimension: "code",
+          relation: "persists",
+        }),
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.findings[0]?.stalledRounds).toBeUndefined();
+    expect(computeRedesignRequired(merged.findings, 1)).toBe(false);
+  });
+
+  it("prefers calibratedReviewVerdict in effectiveReviewVerdict, computeIndependentReviewPassed, and buildSnapshot", () => {
+    expect(effectiveReviewVerdict({ reviewVerdict: "pass" })).toBe("pass");
+    expect(
+      effectiveReviewVerdict({
+        reviewVerdict: "changes_needed",
+        calibratedReviewVerdict: "pass",
+      }),
+    ).toBe("pass");
+    expect(
+      effectiveReviewVerdict({ reviewVerdict: "pass", calibratedReviewVerdict: "changes_needed" }),
+    ).toBe("changes_needed");
+
+    const base = {
+      reviewer,
+      items: [item({ id: "R1", status: "pass", evidenceLevel: "L1" })],
+      findings: [],
+      prototypeNote: undefined,
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    };
+    const upCalibrated = buildSnapshot({
+      ...base,
+      reviewVerdict: "pass",
+      calibratedReviewVerdict: "changes_needed",
+    });
+    expect(upCalibrated).toMatchObject({
+      reviewVerdict: "pass",
+      calibratedReviewVerdict: "changes_needed",
+      independentReviewPassed: false,
+    });
+    const downCalibrated = buildSnapshot({
+      ...base,
+      reviewVerdict: "changes_needed",
+      calibratedReviewVerdict: "pass",
+    });
+    expect(downCalibrated).toMatchObject({
+      reviewVerdict: "changes_needed",
+      calibratedReviewVerdict: "pass",
+      independentReviewPassed: true,
+    });
+    expect(
+      computeIndependentReviewPassed({
+        ...base,
+        reviewVerdict: "changes_needed",
+        calibratedReviewVerdict: "unavailable",
+      }),
+    ).toBe(false);
   });
 });

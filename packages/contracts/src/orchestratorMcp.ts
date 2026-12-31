@@ -5,6 +5,7 @@ import {
   ModelPartnerEvidenceSource,
   ModelPartnerFindingId,
   ModelPartnerFindingRelation,
+  ModelPartnerFindingRiskTier,
   ModelPartnerReviewDimension,
   ModelPartnerAcceptanceSnapshot,
   ModelPartnerPrototypeReviewInput,
@@ -1385,6 +1386,10 @@ export const OrchestratorMcpPartnerFinding = Schema.Struct({
   summary: Schema.String,
   severity: Schema.Literals(["blocking", "non_blocking"]),
   dimension: ModelPartnerReviewDimension,
+  riskTier: Schema.optional(ModelPartnerFindingRiskTier).annotate({
+    description:
+      "high_cost (architecture/data/security; requires reproduction), standard, or low_cost (style/speculative edge; advisory only)",
+  }),
   relation: Schema.optional(ModelPartnerFindingRelation).annotate({
     description: "new, persists, regression, or resolved (resolved requires reproduction)",
   }),

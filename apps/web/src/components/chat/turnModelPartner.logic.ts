@@ -9,7 +9,9 @@ import {
   partnerTurnHasPendingBackgroundWork,
   partnerTurnSubagentsOf,
   buildModelPartnerReport,
+  effectiveModelPartnerReviewVerdict,
   isModelPartnerAcceptancePassed,
+  isModelPartnerOpenBlocker,
   isModelPartnerRedesignRequired,
   type ModelPartnerTurnStep,
   type PartnerTurnActivity,
@@ -366,8 +368,7 @@ export interface PartnerDisplayInput {
   readonly inUseWarning: string | null;
 }
 
-export const isOpenBlocker = (finding: ModelPartnerFindingItem): boolean =>
-  finding.severity === "blocking" && finding.status === "open";
+export const isOpenBlocker = isModelPartnerOpenBlocker;
 
 /** The one thing to say about the partner, most pressing first; the pet and the strip both read it. */
 export function derivePartnerDisplayState(
@@ -591,6 +592,18 @@ export function derivePartnerDisplayState(
       m(msg("Needs attention")),
       m(msg("Needs attention")),
       m(msg("Design review needed")),
+    );
+  }
+  if (effectiveModelPartnerReviewVerdict(input.acceptance) === "changes_needed") {
+    return state(
+      "blockers",
+      "warn",
+      "failure",
+      "warn",
+      false,
+      m(msg("Needs attention")),
+      m(msg("Needs attention")),
+      m(msg("Changes needed")),
     );
   }
   if (input.inUseSummary !== null) {

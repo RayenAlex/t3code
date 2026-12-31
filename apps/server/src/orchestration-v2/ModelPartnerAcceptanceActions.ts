@@ -16,6 +16,7 @@ import {
   DEFAULT_MAX_STALLED_ROUNDS,
   applyEvidenceGate,
   buildSnapshot,
+  computeRedesignRequired,
   mergeDraftItems,
   mergeFindings,
   parseFinding,
@@ -27,6 +28,7 @@ interface SnapshotFields {
   readonly items: ReadonlyArray<ModelPartnerAcceptanceItem>;
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
+  readonly calibratedReviewVerdict?: ModelPartnerAcceptanceSnapshot["calibratedReviewVerdict"];
   readonly reviewTaskId: NodeId | undefined;
   readonly maxStalledRounds: number | null | undefined;
   readonly prototypeNote: string | undefined;
@@ -232,7 +234,16 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
   }
   const notes: Array<string> = [];
   const items = applyReviewItems(current.items, reviewItems, notes);
+  const reviewItemIds = reviewItems.map((entry) => entry.id);
+  const reviewItemIdSet = new Set(reviewItemIds);
+  const currentItemIds = new Set(current.items.map((item) => item.id));
+  const allItemsExplicitlyReviewed =
+    current.items.length > 0 &&
+    reviewItemIdSet.size === reviewItemIds.length &&
+    reviewItems.every((entry) => currentItemIds.has(entry.id)) &&
+    current.items.every((item) => reviewItemIdSet.has(item.id));
   let nextFindings = current.findings;
+  let reportedFindings: ReadonlyArray<ModelPartnerFindingItem> = [];
   if (input.findings !== undefined) {
     const findings: Array<ModelPartnerFindingItem> = [];
     for (const reported of input.findings) {
@@ -246,6 +257,7 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
       }
       findings.push(parsed.finding);
     }
+    reportedFindings = findings;
     const merged = mergeFindings({
       previous: current.findings,
       reported: findings,
@@ -254,6 +266,30 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
     });
     if (!merged.ok) return yield* refusal(merged.message);
     nextFindings = merged.findings;
+    for (const reported of reportedFindings) {
+      if (
+        reported.calibrationReason !== "high_cost_repro" &&
+        reported.calibrationReason !== "low_cost_advisory"
+      ) {
+        continue;
+      }
+      const persisted = nextFindings.find((candidate) =>
+        reported.findingId !== undefined
+          ? candidate.findingId === reported.findingId
+          : candidate.summary === reported.summary &&
+            candidate.dimension === reported.dimension &&
+            candidate.status === "open",
+      );
+      if (persisted?.calibrationReason === "high_cost_repro") {
+        notes.push(
+          `Finding "${persisted.summary}" calibrated from non_blocking to blocking (high_cost with reproduction, calibrationReason: high_cost_repro).`,
+        );
+      } else if (persisted?.calibrationReason === "low_cost_advisory") {
+        notes.push(
+          `Finding "${persisted.summary}" calibrated from blocking to non_blocking (low_cost is advisory only, calibrationReason: low_cost_advisory).`,
+        );
+      }
+    }
   } else {
     notes.push("No findings list given; existing findings are unchanged.");
   }
@@ -279,10 +315,53 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
     }
     nextPrototypeReview = parsed.review;
   }
+  const isOpenLowCostAdvisory = (finding: ModelPartnerFindingItem): boolean =>
+    finding.status !== "open" ||
+    (finding.riskTier === "low_cost" && finding.severity === "non_blocking");
+  const prototypePassed =
+    nextPrototypeReview === undefined ||
+    ((nextPrototypeReview.verdict === "match" || nextPrototypeReview.verdict === "minor_diff") &&
+      !nextPrototypeReview.mismatches.some((mismatch) => mismatch.blocking));
+  let calibratedReviewVerdict: ModelPartnerAcceptanceSnapshot["calibratedReviewVerdict"];
+  if (
+    verdict === "changes_needed" &&
+    reviewer?.kind === "model" &&
+    input.findings !== undefined &&
+    reportedFindings.some(
+      (finding) => finding.status === "open" && finding.riskTier === "low_cost",
+    ) &&
+    reportedFindings.every(isOpenLowCostAdvisory) &&
+    nextFindings.every(isOpenLowCostAdvisory) &&
+    allItemsExplicitlyReviewed &&
+    items.every((item) => item.status === "pass") &&
+    prototypePassed &&
+    !computeRedesignRequired(nextFindings, maxStalledRounds)
+  ) {
+    calibratedReviewVerdict = "pass";
+    notes.push(
+      "Verdict calibrated from changes_needed to pass: only advisory low_cost non-blocking findings remain, and all acceptance items were explicitly verified pass.",
+    );
+  } else if (
+    verdict === "pass" &&
+    nextFindings.some(
+      (finding) =>
+        finding.status === "open" &&
+        finding.severity === "blocking" &&
+        (finding.riskTier === "high_cost" ||
+          finding.calibrationReason === "high_cost_repro" ||
+          finding.calibrationReason === "prior_blocker"),
+    )
+  ) {
+    calibratedReviewVerdict = "changes_needed";
+    notes.push(
+      "Verdict calibrated from pass to changes_needed: open blocking finding(s) with high_cost riskTier, high_cost_repro, or prior_blocker remain.",
+    );
+  }
   const snapshot = yield* assemble({
     items,
     findings: nextFindings,
     reviewVerdict: verdict,
+    ...(calibratedReviewVerdict === undefined ? {} : { calibratedReviewVerdict }),
     reviewTaskId: context?.reviewTaskId ?? current.reviewTaskId,
     maxStalledRounds,
     prototypeNote: nextPrototypeNote,

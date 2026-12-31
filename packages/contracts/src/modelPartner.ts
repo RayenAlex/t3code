@@ -181,6 +181,16 @@ export const ModelPartnerFindingRelation = Schema.Literals([
 ]);
 export type ModelPartnerFindingRelation = typeof ModelPartnerFindingRelation.Type;
 
+export const ModelPartnerFindingRiskTier = Schema.Literals(["high_cost", "standard", "low_cost"]);
+export type ModelPartnerFindingRiskTier = typeof ModelPartnerFindingRiskTier.Type;
+
+export const ModelPartnerFindingCalibrationReason = Schema.Literals([
+  "high_cost_repro",
+  "low_cost_advisory",
+  "prior_blocker",
+]);
+export type ModelPartnerFindingCalibrationReason = typeof ModelPartnerFindingCalibrationReason.Type;
+
 export const ModelPartnerFindingItem = Schema.Struct({
   findingId: Schema.optionalKey(ModelPartnerFindingId),
   summary: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
@@ -190,6 +200,9 @@ export const ModelPartnerFindingItem = Schema.Struct({
   relation: Schema.optionalKey(ModelPartnerFindingRelation),
   reproduction: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   stalledRounds: Schema.optionalKey(NonNegativeInt),
+  riskTier: Schema.optionalKey(ModelPartnerFindingRiskTier),
+  reportedSeverity: Schema.optionalKey(Schema.Literals(["blocking", "non_blocking"])),
+  calibrationReason: Schema.optionalKey(ModelPartnerFindingCalibrationReason),
 });
 export type ModelPartnerFindingItem = typeof ModelPartnerFindingItem.Type;
 
@@ -233,6 +246,9 @@ export const ModelPartnerAcceptanceSnapshot = Schema.Struct({
   findings: Schema.Array(ModelPartnerFindingItem).check(Schema.isMaxLength(60)),
   independentReviewPassed: Schema.Boolean,
   reviewVerdict: Schema.optionalKey(Schema.Literals(["pass", "changes_needed", "unavailable"])),
+  calibratedReviewVerdict: Schema.optionalKey(
+    Schema.Literals(["pass", "changes_needed", "unavailable"]),
+  ),
   reviewTaskId: Schema.optionalKey(NodeId),
   redesignRequired: Schema.optionalKey(Schema.Boolean),
   prototypeNote: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),

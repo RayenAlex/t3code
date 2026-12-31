@@ -11,6 +11,7 @@ import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerDelegationPurpose,
+  type ModelPartnerFindingItem,
   type ModelPartnerReport,
   type ModelPartnerReportRoleKey,
   type ModelPartnerReportSummaryResult,
@@ -659,7 +660,7 @@ export function buildManualReviewPrompt(partner: ThreadModelPartnerBinding): str
   }
   lines.push(
     "Read the diff before the code. Check correctness, regressions, security, and missing tests.",
-    "Report findings by severity with file and line references. Do not edit files.",
+    "Rank findings by impact with file and line references. Reproduce architecture, data-integrity and security failures. Treat style and speculative edges as advice. Do not edit files.",
     'End with a verdict: "approve", or the changes needed to approve.',
   );
   return lines.join("\n");
@@ -1017,25 +1018,96 @@ export function isModelPartnerRedesignRequired(
   return acceptance?.redesignRequired === true;
 }
 
-/** True when independent review passed with no redesign flag and no open blocking finding. */
+export function isModelPartnerOpenBlocker(
+  finding: Pick<ModelPartnerFindingItem, "severity" | "status">,
+): boolean {
+  return finding.status === "open" && finding.severity === "blocking";
+}
+
+export function effectiveModelPartnerReviewVerdict(
+  acceptance?:
+    | Pick<ModelPartnerAcceptanceSnapshot, "reviewVerdict" | "calibratedReviewVerdict">
+    | null
+    | undefined,
+): NonNullable<ModelPartnerAcceptanceSnapshot["reviewVerdict"]> | null {
+  return acceptance?.calibratedReviewVerdict ?? acceptance?.reviewVerdict ?? null;
+}
+
+export function isModelPartnerVerdictCalibrated(
+  acceptance:
+    | Pick<ModelPartnerAcceptanceSnapshot, "reviewVerdict" | "calibratedReviewVerdict">
+    | null
+    | undefined,
+): boolean {
+  return (
+    acceptance?.calibratedReviewVerdict !== undefined &&
+    acceptance.calibratedReviewVerdict !== acceptance.reviewVerdict
+  );
+}
+
+export type ModelPartnerFindingCalibrationTag =
+  | "downgraded_to_advice"
+  | "still_blocking"
+  | "escalated_high_cost"
+  | null;
+
+export function modelPartnerFindingCalibrationBadge(
+  finding: Pick<
+    ModelPartnerFindingItem,
+    "riskTier" | "calibrationReason" | "severity" | "reportedSeverity"
+  >,
+): {
+  readonly isHighCost: boolean;
+  readonly calibrationTag: ModelPartnerFindingCalibrationTag;
+} {
+  const calibrationTag: ModelPartnerFindingCalibrationTag =
+    finding.calibrationReason === "low_cost_advisory" ||
+    (finding.severity === "non_blocking" && finding.reportedSeverity === "blocking")
+      ? "downgraded_to_advice"
+      : finding.calibrationReason === "prior_blocker"
+        ? "still_blocking"
+        : finding.calibrationReason === "high_cost_repro"
+          ? "escalated_high_cost"
+          : null;
+  return {
+    isHighCost: finding.riskTier === "high_cost",
+    calibrationTag,
+  };
+}
+
+/** True when independent review passed with no redesign flag, failing verdict, prototype mismatch, or open blocker. */
 export function isModelPartnerAcceptancePassed(
   acceptance:
-    | Pick<
+    | (Pick<
         ModelPartnerAcceptanceSnapshot,
         "independentReviewPassed" | "redesignRequired" | "findings"
-      >
+      > &
+        Partial<
+          Pick<
+            ModelPartnerAcceptanceSnapshot,
+            "reviewVerdict" | "calibratedReviewVerdict" | "prototypeReview" | "items"
+          >
+        >)
     | null
     | undefined,
 ): boolean {
   if (acceptance == null) return false;
   if (acceptance.redesignRequired === true) return false;
+  if (acceptance.findings.some(isModelPartnerOpenBlocker)) {
+    return false;
+  }
+  if (acceptance.reviewVerdict !== undefined || acceptance.calibratedReviewVerdict !== undefined) {
+    if (effectiveModelPartnerReviewVerdict(acceptance) !== "pass") return false;
+  }
+  const prototype = acceptance.prototypeReview;
   if (
-    acceptance.findings.some(
-      (finding) => finding.severity === "blocking" && finding.status === "open",
-    )
+    prototype !== undefined &&
+    ((prototype.verdict !== "match" && prototype.verdict !== "minor_diff") ||
+      prototype.mismatches.some((mismatch) => mismatch.blocking))
   ) {
     return false;
   }
+
   return acceptance.independentReviewPassed === true;
 }
 
@@ -1319,11 +1391,8 @@ export function buildModelPartnerReport(input: {
     roleBreakdown,
     review: {
       count: delegations.review,
-      openBlocking:
-        acceptance?.findings.filter(
-          (finding) => finding.severity === "blocking" && finding.status === "open",
-        ).length ?? 0,
-      verdict: acceptance?.reviewVerdict ?? null,
+      openBlocking: acceptance?.findings.filter(isModelPartnerOpenBlocker).length ?? 0,
+      verdict: effectiveModelPartnerReviewVerdict(acceptance),
     },
     acceptance,
     verifiedCriteria: items.filter((item) => item.status === "pass").length,

@@ -845,6 +845,179 @@ describe("model partner turn context", () => {
     expect(speedy).toContain("even one risky line");
   });
 
+  it("adds the risk-tier calibration note only for policy presets with an available model reviewer", () => {
+    const note =
+      "Brief reviewers to use riskTier. high_cost needs reproduction. low_cost is advisory.";
+    const withPolicy = contextOf({
+      thread: { ...ownThread, modelPartner: { ...partner, policy: {} } },
+    });
+    expect(withPolicy).toContain(note);
+    expect(byteLength(withPolicy)).toBeLessThanOrEqual(1_800);
+
+    const legacy = contextOf({});
+    expect(legacy).not.toContain("riskTier");
+    expect(byteLength(legacy)).toBeLessThan(1_300);
+
+    // The legacy three-role preset (no policy) stays at 1,295 bytes and never carries the note.
+    const legacyThreeRole = contextOf({
+      thread: {
+        ...ownThread,
+        modelPartner: {
+          presetId: ModelPartnerPresetId.make("preset-3-roles"),
+          name: "Astra + Codex + Opus",
+          planner: {
+            kind: "model",
+            selection: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "astra",
+              options: [{ id: "effort", value: "high" }],
+            },
+          },
+          implementer: {
+            kind: "model",
+            selection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+              options: [{ id: "reasoningEffort", value: "medium" }],
+            },
+          },
+          reviewer: claude,
+          implementationPolicy: "smart",
+          reviewTrigger: "on-code-change",
+          maxFixRounds: 2,
+        },
+      },
+    });
+    expect(byteLength(legacyThreeRole)).toBeLessThan(1_300);
+    expect(legacyThreeRole).not.toContain(note);
+
+    // No policy, lead or null reviewer, unavailable reviewer, or plan mode: no calibration note.
+    for (const candidate of [
+      contextOf({
+        thread: { ...ownThread, modelPartner: { ...partner, policy: {}, reviewer: null } },
+      }),
+      contextOf({
+        thread: { ...ownThread, modelPartner: { ...partner, policy: {}, reviewer: lead } },
+      }),
+      contextOf({
+        thread: { ...ownThread, modelPartner: { ...partner, policy: {} } },
+        unavailableRoles: [
+          { role: "reviewer", selection: claude.selection, reason: "not-ready" as const },
+        ],
+      }),
+      contextOf({
+        thread: {
+          ...ownThread,
+          interactionMode: "plan",
+          modelPartner: { ...partner, policy: {} },
+        },
+      }),
+    ]) {
+      expect(candidate).not.toContain(note);
+      expect(byteLength(candidate)).toBeLessThanOrEqual(1_800);
+    }
+  });
+
+  it("drops the calibration note before higher-priority notes, budgets, marker, and fallback rules", () => {
+    const note =
+      "Brief reviewers to use riskTier. high_cost needs reproduction. low_cost is advisory.";
+    // Policy preset whose full optional set is 1779 B with an empty focus note and 1806 B without
+    // dropping anything: once squeezed by a 96-character focus note, only calibration drops.
+    const tightBase: ThreadModelPartnerBinding = {
+      presetId: ModelPartnerPresetId.make("preset-cal-tight"),
+      name: "Cal",
+      planner: {
+        kind: "model",
+        selection: { instanceId: ProviderInstanceId.make("claude"), model: "claude-opus-4-6" },
+      },
+      implementer: lead,
+      reviewer: claude,
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
+    };
+    const roomy = contextOf({
+      thread: { ...ownThread, modelPartner: { ...tightBase, focusNote: "专".repeat(88) } },
+    });
+    expect(roomy).toContain(note);
+    expect(byteLength(roomy)).toBeLessThanOrEqual(1_800);
+
+    const squeezed = contextOf({
+      thread: { ...ownThread, modelPartner: { ...tightBase, focusNote: "专".repeat(120) } },
+    });
+    expect(byteLength(squeezed)).toBeLessThanOrEqual(1_800);
+    expect(squeezed).not.toContain(note);
+    // Higher-priority planning note, dimensions, convergence, budgets and marker all survive.
+    expect(squeezed).toContain(
+      "Fixes that keep failing and cross-module, migration or permission work warrant it too.",
+    );
+    expect(squeezed).toContain("review dimensions: code/requirements");
+    expect(squeezed).toContain("Review merged diff; recheck old findings/regressions first");
+    expect(squeezed).toContain("stalled rounds");
+    expect(squeezed).toContain("server-enforced: never claim a review that did not run");
+    expect(squeezed).toContain("Omit partnerInitiated for partner work; false if user-asked.");
+    expect(squeezed).toContain(`- Focus: ${"专".repeat(120)}\nRules:`);
+
+    // Long remote model ids and a max Chinese focus note near the 1,800 B cap still keep the
+    // non-droppable fallback rule, override rule, review budgets and server enforcement.
+    const remoteModel = (id: string, model: string, env: string): ModelPartnerRoleTarget => ({
+      kind: "model",
+      selection: { instanceId: ProviderInstanceId.make(id), model },
+      environmentId: EnvironmentId.make(env),
+    });
+    const fallbackBase: ThreadModelPartnerBinding = {
+      presetId: ModelPartnerPresetId.make("preset-cal-fallback"),
+      name: "Remote Fallback",
+      planner: { kind: "lead" },
+      implementer: remoteModel(
+        "codex-secondary",
+        "gpt-6.3-astra",
+        "22222222-2222-4222-8222-222222222222",
+      ),
+      reviewer: remoteModel(
+        "claude-secondary",
+        "claude-opus-4-6",
+        "33333333-3333-4333-8333-333333333333",
+      ),
+      implementationPolicy: "manual",
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+      policy: {
+        ...RECOMMENDED_MODEL_PARTNER_POLICY,
+        planningPolicy: "manual",
+        unavailablePolicy: "fallback",
+        fallbackTarget: {
+          kind: "model",
+          selection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" },
+        },
+      },
+    };
+    for (const focusNote of [undefined, "专".repeat(240)]) {
+      const tight = contextOf({
+        thread: {
+          ...ownThread,
+          modelPartner: {
+            ...fallbackBase,
+            ...(focusNote === undefined ? {} : { focusNote }),
+          },
+        },
+      });
+      expect(byteLength(tight)).toBeLessThanOrEqual(1_800);
+      expect(tight).not.toContain(note);
+      expect(tight).toContain("On implementer limit/unavailable (fallback):");
+      expect(tight).toContain(
+        "Override: user instructions win; implementer fallback per policy allowed",
+      );
+      if (focusNote === undefined) {
+        expect(tight).toContain("Omit partnerInitiated for partner work; false if user-asked.");
+        expect(tight).toContain("stalled rounds");
+        expect(tight).toContain("server-enforced: never claim a review that did not run");
+      } else {
+        expect(tight).toContain("- Focus: 专");
+      }
+    }
+  });
+
   it("refuses a turn whose model ids are too long to describe, rather than send a longer block", () => {
     const refused = build({
       thread: {

@@ -1,7 +1,11 @@
 import {
+  effectiveModelPartnerReviewVerdict,
   isModelPartnerAcceptancePassed,
+  isModelPartnerOpenBlocker,
   isModelPartnerRedesignRequired,
+  isModelPartnerVerdictCalibrated,
   isUnstartedModelImplement,
+  modelPartnerFindingCalibrationBadge,
   type ModelPartnerTurnStep,
 } from "@t3tools/client-runtime/state/models";
 import type {
@@ -9,9 +13,11 @@ import type {
   ModelPartnerControlState,
   ModelPartnerEvidenceLevel,
   ModelPartnerEvidenceSource,
+  ModelPartnerFindingCalibrationReason,
   ModelPartnerFindingItem,
   ModelPartnerInterventionAction,
   ModelPartnerPrototypeVerdict,
+  ModelPartnerReport,
 } from "@t3tools/contracts/modelPartner";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
@@ -199,6 +205,82 @@ const PROTOTYPE_VERDICT_LABELS: Record<ModelPartnerPrototypeVerdict, string | Ms
   unverified: msg("Prototype not compared"),
 };
 
+const VERDICT_LABELS: Record<NonNullable<ModelPartnerReport["review"]["verdict"]>, string | Msg> = {
+  pass: msg("Passed"),
+  changes_needed: msg("Changes needed"),
+  unavailable: msg("Unavailable"),
+};
+
+interface FindingBadgeDescriptor {
+  readonly key: string;
+  readonly label: string | Msg;
+  readonly warning: boolean;
+  readonly risk?: "high_cost";
+  readonly calibration?: ModelPartnerFindingCalibrationReason;
+}
+
+function findingBadgeDescriptors(
+  finding: ModelPartnerFindingItem,
+): ReadonlyArray<FindingBadgeDescriptor> {
+  const { isHighCost, calibrationTag } = modelPartnerFindingCalibrationBadge(finding);
+  const badges: Array<FindingBadgeDescriptor> = [];
+  if (isHighCost || calibrationTag === "escalated_high_cost") {
+    badges.push({
+      key: "high_cost",
+      label: msg("High cost"),
+      warning: true,
+      risk: "high_cost",
+      ...(finding.calibrationReason === "high_cost_repro"
+        ? { calibration: "high_cost_repro" }
+        : {}),
+    });
+  }
+  if (calibrationTag === "downgraded_to_advice") {
+    badges.push({
+      key: "low_cost_advisory",
+      label: msg("Downgraded to advice"),
+      warning: false,
+      calibration: "low_cost_advisory",
+    });
+  }
+  if (calibrationTag === "still_blocking") {
+    badges.push({
+      key: "prior_blocker",
+      label: msg("Still blocking"),
+      warning: true,
+      calibration: "prior_blocker",
+    });
+  }
+  return badges;
+}
+
+function FindingBadges(props: { readonly finding: ModelPartnerFindingItem }) {
+  const m = useMessages();
+  const badges = findingBadgeDescriptors(props.finding);
+  return badges.map((badge) => (
+    <span
+      key={badge.key}
+      data-partner-finding-risk={badge.risk}
+      data-partner-finding-calibration={badge.calibration}
+      className={cn(
+        "shrink-0 rounded px-1 text-3xs",
+        badge.warning
+          ? "bg-warning/11 font-medium text-warning-foreground"
+          : "bg-muted text-muted-foreground",
+      )}
+    >
+      {m(badge.label)}
+    </span>
+  ));
+}
+
+function openFindingPriority(finding: ModelPartnerFindingItem): number {
+  if (isModelPartnerOpenBlocker(finding)) return 0;
+  if (finding.riskTier === "high_cost") return 1;
+  if (modelPartnerFindingCalibrationBadge(finding).calibrationTag !== null) return 2;
+  return 3;
+}
+
 const stalledRoundsMessage = (count: number) =>
   msg`${plural(
     { count },
@@ -227,25 +309,31 @@ function keyFindings(
 function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcceptanceSnapshot }) {
   const m = useMessages();
   const { acceptance } = props;
+  const [moreExpanded, setMoreExpanded] = useState(false);
   const unmetItems = acceptance.items.filter((item) => item.status !== "pass");
   const openBlockers = acceptance.findings.filter(isOpenBlocker);
   const openFindings = acceptance.findings
     .filter((finding) => finding.status === "open")
-    .toSorted((a, b) => Number(b.severity === "blocking") - Number(a.severity === "blocking"));
+    .toSorted((a, b) => openFindingPriority(a) - openFindingPriority(b));
+  const visibleFindings = moreExpanded ? openFindings : openFindings.slice(0, 3);
   const redesignRequired = isModelPartnerRedesignRequired(acceptance);
+  const effectiveVerdict = effectiveModelPartnerReviewVerdict(acceptance);
+  const calibrated = isModelPartnerVerdictCalibrated(acceptance);
   const passed = isModelPartnerAcceptancePassed(acceptance);
   const unmet =
     !passed &&
     (redesignRequired ||
       unmetItems.length > 0 ||
       openBlockers.length > 0 ||
-      acceptance.reviewVerdict === "changes_needed");
+      effectiveVerdict === "changes_needed");
   const statusKind = passed ? "passed" : unmet ? "unmet" : "in_progress";
   const heading = passed
     ? m(msg("Independent review passed"))
     : unmet
       ? m(msg("Acceptance not yet met"))
       : m(msg("Acceptance pending"));
+  const originalVerdict =
+    acceptance.reviewVerdict === undefined ? null : m(VERDICT_LABELS[acceptance.reviewVerdict]);
 
   return (
     <div
@@ -271,6 +359,23 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
           </span>
         ) : null}
       </div>
+      {calibrated && effectiveVerdict != null ? (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs"
+          data-partner-verdict-calibrated={effectiveVerdict}
+        >
+          {effectiveVerdict === "pass" && acceptance.reviewVerdict === "changes_needed" ? (
+            <span className="rounded bg-success/11 px-1 font-medium text-success-foreground">
+              {m(msg("Passed with advice only"))}
+            </span>
+          ) : null}
+          {originalVerdict === null ? null : (
+            <span className="text-muted-foreground">
+              {`${m(msg("Original verdict"))}: ${originalVerdict}`}
+            </span>
+          )}
+        </div>
+      ) : null}
       {acceptance.items.length > 0 ? (
         <ul className="grid min-w-0 grid-cols-1 gap-0.5 text-muted-foreground">
           {acceptance.items.map((item) => (
@@ -320,8 +425,8 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
           ) : null}
           {openFindings.length > 0 ? (
             <ul className="grid min-w-0 grid-cols-1 gap-0.5">
-              {keyFindings(openFindings.slice(0, 3)).map(({ key, finding }) => (
-                <li key={key} className="flex min-w-0 items-center gap-1.5">
+              {keyFindings(visibleFindings).map(({ key, finding }) => (
+                <li key={key} className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span
                     className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground"
                     data-partner-finding-dimension={finding.dimension}
@@ -331,12 +436,13 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
                   <span
                     className={
                       finding.severity === "blocking"
-                        ? "min-w-0 truncate text-warning-foreground"
-                        : "min-w-0 truncate text-muted-foreground"
+                        ? "min-w-0 flex-1 truncate text-warning-foreground"
+                        : "min-w-0 flex-1 truncate text-muted-foreground"
                     }
                   >
                     {finding.summary}
                   </span>
+                  <FindingBadges finding={finding} />
                   {(finding.stalledRounds ?? 0) > 0 ? (
                     <span
                       className="shrink-0 text-3xs text-warning-foreground"
@@ -350,11 +456,18 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
             </ul>
           ) : null}
           {openFindings.length > 3 ? (
-            <div
-              className="text-3xs text-muted-foreground"
-              data-partner-more-findings={openFindings.length - 3}
-            >
-              {m(msg`And ${{ count: openFindings.length - 3 }} more open findings`)}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="micro"
+                variant="ghost"
+                aria-expanded={moreExpanded}
+                data-partner-more-findings={openFindings.length - 3}
+                onClick={() => setMoreExpanded(!moreExpanded)}
+              >
+                {moreExpanded
+                  ? m(msg("Show fewer"))
+                  : m(msg`And ${{ count: openFindings.length - 3 }} more open findings`)}
+              </Button>
             </div>
           ) : null}
         </div>
@@ -640,10 +753,43 @@ function OpenBlockersPanel(props: {
 }) {
   const m = useMessages();
   const [index, setIndex] = useState(0);
+  const [reproIndex, setReproIndex] = useState<number | null>(null);
   const count = props.findings.length;
   // Findings close while a later one is showing, so the index is held to what is left.
   const current = Math.min(index, count - 1);
   const finding = props.findings[current];
+  const hasReproduction = finding?.reproduction !== undefined;
+  const showRepro = hasReproduction && reproIndex === current;
+  const reproductionPanel =
+    finding === undefined || !showRepro ? null : (
+      <div
+        data-partner-finding-reproduction="true"
+        dir="auto"
+        className={cn(
+          "min-h-0 overflow-y-auto text-xs break-words text-foreground",
+          props.view === "list"
+            ? "h-full rounded-lg border border-border/60 bg-card px-2.5 py-1.5"
+            : "flex-1",
+        )}
+      >
+        {props.view === "list" ? (
+          <p className="mb-1 text-2xs font-medium text-muted-foreground">{finding.summary}</p>
+        ) : null}
+        {finding.reproduction}
+      </div>
+    );
+  const reproductionToggle = hasReproduction ? (
+    <Button
+      size="micro"
+      variant="ghost"
+      aria-expanded={showRepro}
+      data-partner-finding-reproduction-toggle="true"
+      onClick={() => setReproIndex(showRepro ? null : current)}
+    >
+      {m(msg("Reproducible counterexample"))}
+    </Button>
+  ) : null;
+
   return (
     <div
       role="tabpanel"
@@ -654,52 +800,60 @@ function OpenBlockersPanel(props: {
     >
       {finding === undefined ? null : props.view === "list" ? (
         <>
-          <ul className="grid h-full min-h-0 content-start gap-0.5 overflow-y-auto rounded-lg border border-border/60 bg-muted/30 p-1">
-            {keyFindings(props.findings).map(({ key, finding: item }, itemIndex) => (
-              <li key={key}>
-                <button
-                  type="button"
-                  aria-current={itemIndex === current ? "true" : undefined}
-                  onClick={() => {
-                    setIndex(itemIndex);
-                    props.onViewChange("stack");
-                  }}
-                  className={cn(
-                    "flex w-full cursor-pointer items-center gap-2 rounded-md border px-1.5 py-1 text-start text-xs outline-none transition-colors motion-reduce:transition-none hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.09]",
-                    itemIndex === current
-                      ? "border-border/60 bg-card"
-                      : "border-transparent bg-card/60",
-                  )}
-                >
-                  <span className="w-4 shrink-0 text-2xs text-muted-foreground tabular-nums">
-                    {itemIndex + 1}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate" dir="auto">
-                    {item.summary}
-                  </span>
-                  {(item.stalledRounds ?? 0) > 0 ? (
-                    <span
-                      className="shrink-0 text-3xs text-warning-foreground"
-                      data-partner-finding-stalled={item.stalledRounds}
-                    >
-                      {m(stalledRoundsMessage(item.stalledRounds ?? 0))}
+          {reproductionPanel ?? (
+            <ul className="grid h-full min-h-0 content-start gap-0.5 overflow-y-auto rounded-lg border border-border/60 bg-muted/30 p-1">
+              {keyFindings(props.findings).map(({ key, finding: item }, itemIndex) => (
+                <li key={key}>
+                  <button
+                    type="button"
+                    aria-current={itemIndex === current ? "true" : undefined}
+                    onClick={() => {
+                      setIndex(itemIndex);
+                      props.onViewChange("stack");
+                    }}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center gap-2 rounded-md border px-1.5 py-1 text-start text-xs outline-none transition-colors motion-reduce:transition-none hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.09]",
+                      itemIndex === current
+                        ? "border-border/60 bg-card"
+                        : "border-transparent bg-card/60",
+                    )}
+                  >
+                    <span className="w-4 shrink-0 text-2xs text-muted-foreground tabular-nums">
+                      {itemIndex + 1}
                     </span>
-                  ) : null}
-                  <span className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground">
-                    {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[item.dimension])}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {props.redesignRequired ? (
-            <div
-              className="truncate text-2xs font-medium text-warning-foreground"
-              data-partner-redesign-required="true"
-            >
-              {m(msg("Design review needed"))}
-            </div>
-          ) : null}
+                    <span className="min-w-0 flex-1 truncate" dir="auto">
+                      {item.summary}
+                    </span>
+                    <FindingBadges finding={item} />
+                    {(item.stalledRounds ?? 0) > 0 ? (
+                      <span
+                        className="shrink-0 text-3xs text-warning-foreground"
+                        data-partner-finding-stalled={item.stalledRounds}
+                      >
+                        {m(stalledRoundsMessage(item.stalledRounds ?? 0))}
+                      </span>
+                    ) : null}
+                    <span className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground">
+                      {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[item.dimension])}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex min-h-5 items-center justify-between gap-2">
+            {props.redesignRequired ? (
+              <span
+                className="min-w-0 truncate text-2xs font-medium text-warning-foreground"
+                data-partner-redesign-required="true"
+              >
+                {m(msg("Design review needed"))}
+              </span>
+            ) : (
+              <span />
+            )}
+            {reproductionToggle}
+          </div>
         </>
       ) : (
         <>
@@ -720,7 +874,7 @@ function OpenBlockersPanel(props: {
               data-partner-blocker-index={current}
               className="relative flex h-18.5 flex-col justify-between gap-1 overflow-hidden rounded-lg border border-border/60 bg-card px-3 py-2"
             >
-              <div className="flex min-w-0 items-center gap-1.5 text-2xs font-semibold text-warning-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs font-semibold text-warning-foreground">
                 <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />
                 <span
                   className="truncate rounded bg-warning/8 px-1 text-3xs"
@@ -728,6 +882,7 @@ function OpenBlockersPanel(props: {
                 >
                   {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[finding.dimension])}
                 </span>
+                <FindingBadges finding={finding} />
                 {(finding.stalledRounds ?? 0) > 0 ? (
                   <span
                     className="min-w-0 truncate font-normal text-warning-foreground"
@@ -737,12 +892,14 @@ function OpenBlockersPanel(props: {
                   </span>
                 ) : null}
               </div>
-              <p className="line-clamp-2 min-h-0 text-xs font-medium text-foreground" dir="auto">
-                {finding.summary}
-              </p>
+              {reproductionPanel ?? (
+                <p className="line-clamp-2 min-h-0 text-xs font-medium text-foreground" dir="auto">
+                  {finding.summary}
+                </p>
+              )}
             </article>
           </div>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
             <div className="flex min-w-0 items-center gap-2">
               <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                 {current + 1} / {count}
@@ -756,7 +913,8 @@ function OpenBlockersPanel(props: {
                 </span>
               ) : null}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-1">
+              {reproductionToggle}
               <Button
                 size="micro"
                 variant="outline"

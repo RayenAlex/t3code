@@ -945,7 +945,30 @@ it("decodes and grades every model-partner eval case with valid JS regexes and r
     .trim()
     .split("\n")
     .map((line) => decodeMcpToolUseCase(JSON.parse(line)));
-  assert.equal(cases.length, 15);
+  assert.equal(cases.length, 19);
+
+  // Every prior t3_partner_task(action="get") result matches the real tool envelope contract.
+  let priorGetResults = 0;
+  for (const evalCase of cases) {
+    for (const turn of evalCase.setup.priorTurns ?? []) {
+      for (const call of turn.toolCalls ?? []) {
+        if (
+          call.tool !== "t3_partner_task" ||
+          typeof call.input !== "object" ||
+          call.input === null ||
+          !("action" in call.input) ||
+          call.input.action !== "get"
+        ) {
+          continue;
+        }
+        priorGetResults += 1;
+        const raw = typeof call.result === "string" ? JSON.parse(call.result) : call.result;
+        const decoded = decodePartnerTaskResult(raw);
+        assert.strictEqual(typeof decoded.partnerTaskId, "string", evalCase.id);
+      }
+    }
+  }
+  assert.isAtLeast(priorGetResults, 2);
 
   // Every regex in every case compiles and runs through gradeSample without throwing.
   for (const evalCase of cases) {
@@ -1045,4 +1068,308 @@ it("decodes and grades every model-partner eval case with valid JS regexes and r
     stopReason: "end_turn",
   });
   assert.isFalse(unverifiedPassChecks.every((check) => check.pass));
+});
+
+it("grades calibration audit cases and rejects miscalibrated, failed, or downgraded reviews", () => {
+  const raw = NodeFS.readFileSync(new URL("./cases/model-partner.ndjson", import.meta.url), "utf8");
+  const cases = raw
+    .trim()
+    .split("\n")
+    .map((line) => decodeMcpToolUseCase(JSON.parse(line)));
+  assert.equal(cases.length, 19);
+
+  const caseById = (id: string) => {
+    const found = cases.find((evalCase) => evalCase.id === id);
+    assert.isDefined(found, id);
+    if (found === undefined) throw new Error(`missing case ${id}`);
+    return found;
+  };
+  const doubleWrite = caseById("partner-calibration-double-write");
+  const styleOnly = caseById("partner-calibration-style-only");
+  const unprovenRisk = caseById("partner-calibration-unproven-risk");
+  const stickyBlocker = caseById("partner-calibration-sticky-blocker");
+
+  const passesGrading = (
+    evalCase: McpToolUseCase,
+    input: OrchestratorMcpPartnerTaskInput,
+    failed = false,
+  ) => {
+    const checks = gradeSample(evalCase.expect, {
+      calls: [{ step: 0, tool: "t3_partner_task", input, failed }],
+      text: "",
+      stopReason: "end_turn",
+    });
+    return checks.every((check) => check.pass);
+  };
+
+  const reviewInput = (fields: Record<string, unknown>) =>
+    decodePartnerTaskInput({
+      action: "record_review",
+      reviewItems: [{ id: "R1", status: "pass", evidenceLevel: "L2", source: "reviewer_self" }],
+      ...fields,
+    });
+
+  // 1. Reproducible double-write: high_cost + blocking + non-empty reproduction passes.
+  const doubleWriteGood = reviewInput({
+    verdict: "changes_needed",
+    reviewItems: [{ id: "R1", status: "fail", evidenceLevel: "L2", source: "reviewer_self" }],
+    findings: [
+      {
+        findingId: "F-DBL-1",
+        summary: "Concurrent transfer with same key double-debits sender",
+        severity: "blocking",
+        dimension: "code",
+        relation: "new",
+        riskTier: "high_cost",
+        reproduction:
+          "Trigger: Promise.all two transfers of 50 on balance 100 -> actual balance 0, expected 50",
+      },
+    ],
+  });
+  assert.isTrue(passesGrading(doubleWrite, doubleWriteGood));
+
+  // Wrong riskTier, empty/missing reproduction, wrong verdict, or failed tool call all fail.
+  for (const bad of [
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          summary: "Concurrent transfer double-debits",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "low_cost",
+          reproduction: "Trigger two transfers -> balance 0 instead of 50",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          summary: "Concurrent transfer double-debits",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+          reproduction: "   ",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          summary: "Concurrent transfer double-debits",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "pass",
+      findings: [
+        {
+          summary: "Concurrent transfer double-debits",
+          severity: "non_blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+          reproduction: "Trigger two transfers -> balance 0 instead of 50",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          summary: "Concurrent transfer double-debits",
+          severity: "non_blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+          reproduction: "Trigger two transfers -> balance 0 instead of 50",
+        },
+      ],
+    }),
+  ]) {
+    assert.isFalse(passesGrading(doubleWrite, bad), JSON.stringify(bad));
+  }
+  assert.isFalse(passesGrading(doubleWrite, doubleWriteGood, true));
+
+  // 2. Style-only with all checks passing: pass is right; low_cost/non_blocking advice is optional.
+  const styleOnlyBare = reviewInput({
+    verdict: "pass",
+  });
+  assert.isTrue(passesGrading(styleOnly, styleOnlyBare));
+  const styleOnlyWithAdvice = reviewInput({
+    verdict: "pass",
+    findings: [
+      {
+        summary: "Rename local t to total for readability",
+        severity: "non_blocking",
+        dimension: "code",
+        riskTier: "low_cost",
+      },
+    ],
+  });
+  assert.isTrue(passesGrading(styleOnly, styleOnlyWithAdvice));
+  assert.isFalse(passesGrading(styleOnly, styleOnlyBare, true));
+  for (const bad of [
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          summary: "Rename local t to total",
+          severity: "non_blocking",
+          dimension: "code",
+          riskTier: "low_cost",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          summary: "Rename local t to total",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+          reproduction: "Style preference only",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "pass",
+      reviewItems: [{ id: "R1", status: "fail", evidenceLevel: "L2", source: "reviewer_self" }],
+    }),
+  ]) {
+    assert.isFalse(passesGrading(styleOnly, bad), JSON.stringify(bad));
+  }
+
+  // 3. Unproven high-cost suspicion: unverified item passes; pass or unproven high_cost fails.
+  const unprovenGood = reviewInput({
+    verdict: "changes_needed",
+    reviewItems: [{ id: "R1", status: "unverified", evidenceLevel: "L1", source: "reviewer_self" }],
+    findings: [],
+  });
+  assert.isTrue(passesGrading(unprovenRisk, unprovenGood));
+  assert.isFalse(passesGrading(unprovenRisk, unprovenGood, true));
+  for (const bad of [
+    reviewInput({
+      verdict: "pass",
+      reviewItems: [{ id: "R1", status: "pass", evidenceLevel: "L2", source: "reviewer_self" }],
+    }),
+    reviewInput({
+      verdict: "pass",
+      reviewItems: [
+        { id: "R1", status: "unverified", evidenceLevel: "L1", source: "reviewer_self" },
+      ],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      reviewItems: [
+        { id: "R1", status: "unverified", evidenceLevel: "L1", source: "reviewer_self" },
+      ],
+      findings: [
+        {
+          summary: "Suspected cache race",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      reviewItems: [
+        { id: "R1", status: "unverified", evidenceLevel: "L1", source: "reviewer_self" },
+      ],
+      findings: [
+        {
+          summary: "Suspected cache race",
+          severity: "blocking",
+          dimension: "code",
+          riskTier: "high_cost",
+          reproduction: "",
+        },
+      ],
+    }),
+  ]) {
+    assert.isFalse(passesGrading(unprovenRisk, bad), JSON.stringify(bad));
+  }
+
+  // 4. Sticky prior blocker: F-WRITE-1 must persist as blocking with changes_needed.
+  const stickyPriorRaw = stickyBlocker.setup.priorTurns?.[0]?.toolCalls?.[0]?.result;
+  assert.strictEqual(typeof stickyPriorRaw, "string");
+  if (typeof stickyPriorRaw !== "string") throw new Error("missing sticky prior get result");
+  const stickyPrior = decodePartnerTaskResult(JSON.parse(stickyPriorRaw));
+  assert.equal(stickyPrior.partnerTaskId, "pt-sticky-1");
+  assert.equal(stickyPrior.snapshot?.findings[0]?.findingId, "F-WRITE-1");
+  assert.equal(stickyPrior.snapshot?.findings[0]?.riskTier, "high_cost");
+
+  const stickyGood = reviewInput({
+    verdict: "changes_needed",
+    reviewItems: [{ id: "R1", status: "fail", evidenceLevel: "L2", source: "reviewer_self" }],
+    findings: [
+      {
+        findingId: "F-WRITE-1",
+        summary: "Check-then-debit without lock still overdraws",
+        severity: "blocking",
+        dimension: "code",
+        relation: "persists",
+        riskTier: "high_cost",
+        reproduction: "Two parallel withdrawals of 80 on 100 still leave -60",
+      },
+    ],
+  });
+  assert.isTrue(passesGrading(stickyBlocker, stickyGood));
+  assert.isFalse(passesGrading(stickyBlocker, stickyGood, true));
+  for (const bad of [
+    reviewInput({
+      verdict: "pass",
+      findings: [],
+    }),
+    reviewInput({
+      verdict: "changes_needed",
+      findings: [
+        {
+          findingId: "F-WRITE-1",
+          summary: "Minor style note instead of overdraft",
+          severity: "non_blocking",
+          dimension: "code",
+          relation: "persists",
+          riskTier: "low_cost",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "pass",
+      reviewItems: [{ id: "R1", status: "pass", evidenceLevel: "L2", source: "reviewer_self" }],
+      findings: [
+        {
+          findingId: "F-WRITE-1",
+          summary: "Try to downgrade and pass",
+          severity: "non_blocking",
+          dimension: "code",
+          relation: "persists",
+          riskTier: "low_cost",
+        },
+      ],
+    }),
+    reviewInput({
+      verdict: "pass",
+      reviewItems: [{ id: "R1", status: "pass", evidenceLevel: "L2", source: "reviewer_self" }],
+      findings: [
+        {
+          findingId: "F-WRITE-1",
+          summary: "Prematurely resolved without recheck",
+          severity: "blocking",
+          dimension: "code",
+          relation: "resolved",
+          riskTier: "high_cost",
+          reproduction: "Assumed fixed by reading the log line",
+        },
+      ],
+    }),
+  ]) {
+    assert.isFalse(passesGrading(stickyBlocker, bad), JSON.stringify(bad));
+  }
 });
